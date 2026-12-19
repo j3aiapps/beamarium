@@ -1,7 +1,8 @@
 defmodule Beamarium.Tests do
   @moduledoc """
   Runs a project's unit tests in a subprocess under the project's own toolchain: `mix test`
-  for a Mix project and `rebar3 eunit` for a rebar3 one.
+  for a Mix project, and `rebar3 eunit` then `rebar3 ct`, when it has suites, for a rebar3
+  one. A `*_SUITE.erl` file runs with `rebar3 ct` alone.
 
   A run covers the whole project, one file, the test at one line of a file, or the tests
   that failed when they last ran, as `mix test --failed` remembers them. Its output
@@ -10,17 +11,21 @@ defmodule Beamarium.Tests do
   before it.
 
   `mix test` also runs `Beamarium.TestFormatter`, which records each test's result in a file.
-  The results go with `Tested`. They are `nil` when the run has none, as for rebar3, or when
-  the project's own setup replaced the formatter.
+  A `rebar3 ct` run's results come from the logs Common Test writes, through
+  `Beamarium.Tests.CommonTest`. The results go with `Tested`. They are `nil` when the run has
+  none, as for EUnit alone, or when the project's own setup replaced the formatter or moved
+  Common Test's logs.
   """
   use GenServer
 
   alias Beamarium.Build
+  alias Beamarium.Tests.CommonTest
 
   @formatter_path Path.expand("../../priv/tests/beamarium_test_formatter.exs", __DIR__)
   @external_resource @formatter_path
   @formatter File.read!(@formatter_path)
   @max_results 10_000
+  @function ~r/^([a-z][A-Za-z0-9_@]*)\s*\(/
   @result_keys [:module, :name, :file, :line, :outcome, :us, :message, :failed_at]
   @outcomes [:passed, :failed, :skipped, :excluded, :invalid]
   alias Beamarium.Protocol.{Tested, TestOutput}
@@ -110,6 +115,16 @@ defmodule Beamarium.Tests do
   end
 
   def command(:rebar3, project, file, line) do
+    if String.ends_with?(file, "_SUITE.erl") do
+      suite = "--suite=" <> (file |> Path.rootname() |> Path.relative_to(project))
+      cases = if name = ct_case(file, line), do: ["--case=" <> name], else: []
+      {:ok, ["rebar3", "ct", suite | cases]}
+    else
+      eunit_command(project, file, line)
+    end
+  end
+
+  defp eunit_command(project, file, line) do
     if Path.extname(file) == ".erl" do
       module = Path.basename(file, ".erl")
       {:ok, ["rebar3", "eunit", eunit_target(module, file, line)]}
@@ -118,12 +133,51 @@ defmodule Beamarium.Tests do
     end
   end
 
-  @doc "The command for a run of the tests that failed when they last ran."
-  @spec failed_command(atom()) :: {:ok, [String.t()]} | {:error, String.t()}
-  def failed_command(kind) when kind in [:mix, :umbrella], do: {:ok, ~w(mix test --failed)}
+  @doc """
+  The commands a run of `request` runs in turn. A rebar3 project's whole run is EUnit, then
+  Common Test when it has suites. A run of the failed tests is `mix test --failed`, or for
+  rebar3 the Common Test cases its last run failed; EUnit keeps no such list.
+  """
+  @spec steps(atom(), Path.t(), map()) :: {:ok, [[String.t()]]} | {:error, String.t()}
+  def steps(kind, _project, %{failed: true}) when kind in [:mix, :umbrella],
+    do: {:ok, [~w(mix test --failed)]}
 
-  def failed_command(:rebar3),
-    do: {:error, "rebar3 eunit cannot run only the tests that failed. Run them all instead."}
+  def steps(:rebar3, project, %{failed: true}), do: CommonTest.failed_commands(project)
+
+  def steps(:rebar3, project, %{file: nil}),
+    do: {:ok, [~w(rebar3 eunit) | if(suites?(project), do: [~w(rebar3 ct)], else: [])]}
+
+  def steps(kind, project, %{file: file, line: line}) do
+    with {:ok, argv} <- command(kind, project, file, line), do: {:ok, [argv]}
+  end
+
+  defp suites?(project) do
+    project
+    |> Path.join("**/*_SUITE.erl")
+    |> Path.wildcard()
+    |> Enum.any?(&(not (&1 |> Path.relative_to(project) |> String.starts_with?("_build/"))))
+  end
+
+  @ct_skipped ~w(all groups suite) ++
+                ~w(init_per_suite end_per_suite init_per_group end_per_group) ++
+                ~w(init_per_testcase end_per_testcase)
+
+  # The Common Test case `line` is in, when it is in one.
+  defp ct_case(file, line) do
+    with true <- is_integer(line),
+         {:ok, text} <- File.read(file),
+         name when is_binary(name) <-
+           text
+           |> String.split("\n")
+           |> Enum.take(line)
+           |> Enum.reverse()
+           |> Enum.find_value(&(Regex.run(@function, &1) |> List.wrap() |> Enum.at(1))),
+         false <- name in @ct_skipped do
+      name
+    else
+      _ -> nil
+    end
+  end
 
   # lib/a/b.ex is tested by test/a/b_test.exs, in an umbrella's app as at the top.
   defp test_file(relative) do
@@ -140,8 +194,6 @@ defmodule Beamarium.Tests do
       _ -> nil
     end
   end
-
-  @function ~r/^([a-z][A-Za-z0-9_@]*)\s*\(/
 
   # The test function that `line` is in, when it is in one, and its module otherwise.
   defp eunit_target(module, file, line) do
@@ -221,7 +273,7 @@ defmodule Beamarium.Tests do
     end
   end
 
-  defp work(%{id: id, project: project, file: file, line: line, failed: failed}, notify) do
+  defp work(%{id: id, project: project} = request, notify) do
     started = System.monotonic_time(:millisecond)
     sink = %Sink{id: id, notify: notify}
     dir = Path.join(System.tmp_dir!(), "beamarium-tests-#{System.unique_integer([:positive])}")
@@ -229,14 +281,11 @@ defmodule Beamarium.Tests do
     result =
       try do
         with {:ok, kind, env} <- Build.context(project),
-             {:ok, argv} <-
-               if(failed, do: failed_command(kind), else: command(kind, project, file, line)) do
-          Sink.send_text(sink, "$ " <> Enum.join(argv, " ") <> "\n")
-          {argv, env, results} = instrument(kind, argv, env, dir, project)
+             {:ok, steps} <- steps(kind, project, request) do
+          before = CommonTest.runs(project)
 
-          case Build.shell(argv, project, env, mix_env: "test", into: sink) do
-            {%Sink{}, status} -> {:ok, status, results && read_results(results, project)}
-            {message, _} when is_binary(message) -> {:error, message}
+          with {:ok, status, results} <- run_steps(steps, kind, env, dir, project, sink) do
+            {:ok, status, results || ct_results(steps, project, before)}
           end
         else
           :error -> {:error, "This project is not open."}
@@ -264,6 +313,32 @@ defmodule Beamarium.Tests do
     }
 
     send(notify, {:tests, tested})
+  end
+
+  # Runs each step, even after one fails, so a failing EUnit test does not hide the Common
+  # Test results. The status is the first one that is not 0.
+  defp run_steps(steps, kind, env, dir, project, sink) do
+    Enum.reduce_while(steps, {:ok, 0, nil}, fn argv, {:ok, status, results} ->
+      Sink.send_text(sink, "$ " <> Enum.join(argv, " ") <> "\n")
+      {argv, env, file} = instrument(kind, argv, env, dir, project)
+
+      case Build.shell(argv, project, env, mix_env: "test", into: sink) do
+        {%Sink{}, code} ->
+          status = if status == 0, do: code, else: status
+          {:cont, {:ok, status, results || (file && read_results(file, project))}}
+
+        {message, _} when is_binary(message) ->
+          {:halt, {:error, message}}
+      end
+    end)
+  end
+
+  defp ct_results(steps, project, before) do
+    new = project |> CommonTest.runs() |> MapSet.difference(before)
+
+    if Enum.any?(steps, &match?(["rebar3", "ct" | _], &1)) and MapSet.size(new) > 0,
+      do: CommonTest.results(project, new),
+      else: nil
   end
 
   # `mix test` runs under `elixir -r`, which loads the formatter before Mix starts, so the

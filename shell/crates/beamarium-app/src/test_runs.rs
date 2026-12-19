@@ -144,6 +144,26 @@ pub fn summary(output: &str, project: &Path) -> Summary {
     summary
 }
 
+impl Summary {
+    /// This run's totals and failures, then `other`'s.
+    fn and(mut self, other: Summary) -> Summary {
+        self.tests = match (self.tests, other.tests) {
+            (Some(a), Some(b)) => Some(a + b),
+            (a, b) => a.or(b),
+        };
+        self.failed += other.failed;
+        self.failures.extend(other.failures);
+        self
+    }
+}
+
+/// What EUnit wrote in a rebar3 run's output, up to the Common Test step.
+fn eunit_output(output: &str) -> Option<&str> {
+    let start = output.find("===> Performing EUnit tests")?;
+    let rest = &output[start..];
+    Some(rest.find("$ rebar3 ct").map_or(rest, |end| &rest[..end]))
+}
+
 /// The totals and failures of a run whose test tool reported each test. A skipped or
 /// excluded test did not run, as ExUnit counts it.
 pub fn summary_of(results: &[TestResult]) -> Summary {
@@ -280,11 +300,16 @@ struct Run {
 }
 
 impl Run {
-    /// From the results when there are some, else from the output.
+    /// From the results when there are some, else from the output. A rebar3 run's results
+    /// come from Common Test alone, so EUnit's part of its output still counts.
     fn summary(&self) -> Summary {
+        let project = &self.scope.project;
         match &self.results {
-            Some(results) => summary_of(results),
-            None => summary(&self.output, &self.scope.project),
+            Some(results) => match eunit_output(&self.output) {
+                Some(eunit) => summary(eunit, project).and(summary_of(results)),
+                None => summary_of(results),
+            },
+            None => summary(&self.output, project),
         }
     }
 }
@@ -798,6 +823,39 @@ Finished in 0.012 seconds
             lines(&files),
             Vec::<u32>::new(),
             "a full run clears what it no longer reports"
+        );
+    }
+
+    #[test]
+    fn a_rebar3_run_counts_eunit_from_its_output_and_common_test_from_its_results() {
+        let output = format!("{EUNIT}$ rebar3 ct\n%%% counter_SUITE ==> breaks: FAILED\n");
+        let run = Run {
+            id: 1,
+            scope: Scope {
+                project: "/w".into(),
+                file: None,
+                line: None,
+                failed: false,
+            },
+            output,
+            state: State::Done { status: 1, ms: 9 },
+            results: Some(vec![
+                result("adds", TestOutcome::Passed),
+                TestResult {
+                    failed_at: Some(14),
+                    ..result("breaks", TestOutcome::Failed)
+                },
+            ]),
+        };
+        let summary = run.summary();
+        assert_eq!((summary.tests, summary.failed), (Some(4), 2));
+        let titles: Vec<_> = summary.failures.iter().map(|f| f.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "toy_tests:bad_test/0: module 'toy_tests'",
+                "breaks (CartTest)"
+            ]
         );
     }
 

@@ -72,10 +72,6 @@ defmodule Beamarium.TestsRunTest do
     assert_received {:tests, %{id: 5, text: "$ mix test --failed\n"}}
   end
 
-  test "rebar3 cannot run only the failed tests" do
-    assert {:error, "rebar3 eunit cannot" <> _} = Tests.failed_command(:rebar3)
-  end
-
   test "an umbrella's results name their files from the project's folder" do
     {root, project} = compiled_copy("toy_umbrella")
     on_exit(fn -> File.rm_rf!(root) end)
