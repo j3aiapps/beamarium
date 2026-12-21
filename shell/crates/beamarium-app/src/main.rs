@@ -1477,11 +1477,11 @@ fn welcome(args: Args, flags: Vec<std::ffi::OsString>, data_dir: PathBuf) {
         });
 }
 
-/// The core inside the app bundle this binary runs from, when it runs from one.
+/// The core's release inside the app bundle this binary runs from, when it runs from one.
 fn bundled_core() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let core = exe.parent()?.parent()?.join("Resources/core");
-    core.join("mix.exs").is_file().then_some(core)
+    core.join("bin/beamarium_core").is_file().then_some(core)
 }
 
 /// The account's login shell, as the user database has it.
@@ -1502,12 +1502,12 @@ fn login_shell() -> Option<PathBuf> {
 }
 
 /// An app started from the Finder or the Dock gets the system's bare PATH, which has no
-/// Elixir, so the core could not start. The login shell knows the PATH the user works with.
+/// Erlang, so a project could not build, test, or start its node. The login shell knows the
+/// PATH the user works with.
 fn adopt_login_path() {
-    let has_elixir = |path: &std::ffi::OsStr| {
-        std::env::split_paths(path).any(|dir| dir.join("elixir").is_file())
-    };
-    if std::env::var_os("PATH").is_some_and(|path| has_elixir(&path)) {
+    let has_erlang =
+        |path: &std::ffi::OsStr| std::env::split_paths(path).any(|dir| dir.join("erl").is_file());
+    if std::env::var_os("PATH").is_some_and(|path| has_erlang(&path)) {
         return;
     }
     let Some(shell) = login_shell() else { return };
@@ -1518,7 +1518,7 @@ fn adopt_login_path() {
         .output();
     if let Ok(out) = asked
         && let Ok(path) = String::from_utf8(out.stdout)
-        && has_elixir(path.as_ref())
+        && has_erlang(path.as_ref())
     {
         // SAFETY: no other thread runs yet.
         unsafe { std::env::set_var("PATH", path) };
@@ -1583,15 +1583,14 @@ fn main() {
         .core_dev
         .clone()
         .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../../../core").into());
-    let mut core_command = CoreCommand::dev(core_dir);
-    // The bundle's core compiles into the data folder, so nothing writes into the app.
-    if let Some(core) = bundled_core().filter(|_| args.core_dev.is_none()) {
-        core_command.dir = core;
-        core_command.env.push((
-            "MIX_BUILD_PATH".into(),
-            data_dir.join("core-build").into_os_string(),
-        ));
-    }
+    let core_command = match bundled_core().filter(|_| args.core_dev.is_none()) {
+        Some(core) => {
+            let tmp = data_dir.join("core-tmp");
+            let _ = std::fs::create_dir_all(&tmp);
+            CoreCommand::release(core, tmp)
+        }
+        None => CoreCommand::dev(core_dir),
+    };
 
     gpui_platform::application()
         .with_assets(assets::Assets)

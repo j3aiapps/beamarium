@@ -107,6 +107,22 @@ impl CoreCommand {
     }
 }
 
+impl CoreCommand {
+    /// Runs the core's release, which carries its own Erlang, so starting the core needs no
+    /// Elixir or Erlang on the machine. Its scratch files go in `tmp`, outside the app.
+    pub fn release(dir: PathBuf, tmp: PathBuf) -> Self {
+        CoreCommand {
+            program: dir.join("bin/beamarium_core").into_os_string(),
+            args: vec!["start".into()],
+            dir,
+            env: vec![
+                ("RELEASE_TMP".into(), tmp.into_os_string()),
+                ("ERL_CRASH_DUMP_SECONDS".into(), "0".into()),
+            ],
+        }
+    }
+}
+
 pub struct CoreClient {
     events: Sender<Event>,
     next_request: Arc<AtomicU64>,

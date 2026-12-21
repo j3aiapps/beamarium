@@ -1,20 +1,24 @@
 #!/bin/sh
 # Builds Beamarium.app in shell/target/release/bundle: the release binary, its icon, and the
-# core's sources, which the app compiles on its first start. With a folder as its argument
-# it also copies the app there.
+# core as a Mix release that carries its own Erlang, built with the Erlang and Elixir on the
+# PATH. With a folder as its argument it also copies the app there.
 set -eu
 shell=$(cd "$(dirname "$0")/.." && pwd)
 app="$shell/target/release/bundle/Beamarium.app"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$shell/Cargo.toml" | head -1)
 
-(cd "$shell" && cargo build --release --locked -p beamarium-app)
+# BEAMARIUM_FEATURES adds cargo features, such as gpui-platform/runtime_shaders on a Mac
+# without the Metal Toolchain.
+(cd "$shell" && cargo build --release --locked -p beamarium-app \
+  ${BEAMARIUM_FEATURES:+--features "$BEAMARIUM_FEATURES"})
+core="$shell/target/release/core"
+(cd "$shell/../core" && MIX_ENV=prod mix release --overwrite --quiet --path "$core")
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/core"
 cp "$shell/target/release/beamarium" "$app/Contents/MacOS/beamarium"
 cp "$shell/crates/beamarium-app/assets/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
-cp -R "$shell/../core/mix.exs" "$shell/../core/lib" "$shell/../core/priv" \
-  "$app/Contents/Resources/core/"
+cp -R "$core/" "$app/Contents/Resources/core/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
