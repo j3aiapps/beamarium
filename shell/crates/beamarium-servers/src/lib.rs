@@ -1,6 +1,7 @@
 //! Installs, updates, and rolls back Expert and ELP. The shell asks `Store::resolve` for a
 //! binary; checks and installs run off the UI thread.
 
+pub mod app_update;
 pub mod github;
 pub mod http;
 pub mod install;
@@ -37,12 +38,31 @@ pub fn data_dir() -> PathBuf {
 }
 
 /// GitHub's API. Debug builds take `BEAMARIUM_RELEASES_URL` instead, for `fake_releases`.
-pub fn releases() -> Releases {
+pub fn api_base() -> String {
     #[cfg(debug_assertions)]
     if let Ok(url) = std::env::var("BEAMARIUM_RELEASES_URL") {
-        return Releases::new(url);
+        return url;
     }
-    Releases::new(github::GITHUB_API)
+    github::GITHUB_API.into()
+}
+
+pub fn releases() -> Releases {
+    Releases::new(api_base())
+}
+
+/// Beamarium's own updates, under `data_dir()/updates`.
+pub fn app_updates() -> app_update::Updates {
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    app_update::Updates::new(
+        data_dir().join("updates"),
+        &api_base(),
+        arch,
+        Box::new(http::Ureq::default()),
+    )
 }
 
 /// The store for this machine, under `data_dir()/servers`.

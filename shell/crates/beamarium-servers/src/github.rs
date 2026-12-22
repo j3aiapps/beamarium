@@ -235,7 +235,7 @@ impl Release {
 }
 
 /// `sha256:<64 hex digits>`, the form of the API's `digest` field.
-fn parse_digest(digest: &str) -> Option<[u8; 32]> {
+pub(crate) fn parse_digest(digest: &str) -> Option<[u8; 32]> {
     parse_hex(digest.strip_prefix("sha256:")?)
 }
 

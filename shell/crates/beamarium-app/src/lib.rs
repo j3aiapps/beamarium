@@ -1,3 +1,4 @@
+pub mod app_updates;
 pub mod core_client;
 #[path = "editor/diagnostics.rs"]
 pub mod diagnostics;

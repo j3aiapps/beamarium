@@ -57,8 +57,8 @@ use pane_sizes::Pane;
 use runtime::RuntimePanel;
 use runtime::diagram_tabs::DiagramTabs;
 use shortcuts::{
-    CloseTab, CommandPalette, GoToFile, OpenSettings, Quit, RestartCore, Save, SelectTheme,
-    ShortcutsList, ShortcutsView, ShowShortcuts,
+    CheckForUpdates, CloseTab, CommandPalette, GoToFile, OpenSettings, Quit, RestartCore, Save,
+    SelectTheme, ShortcutsList, ShortcutsView, ShowShortcuts,
 };
 use tree::FileTree;
 
@@ -118,6 +118,8 @@ pub struct Workspace {
     pub projects: Option<Vec<Project>>,
     pub core: Arc<CoreClient>,
     pub servers: Arc<Servers>,
+    /// Beamarium's own updates, when it runs from an app bundle.
+    pub app_updates: Option<Arc<beamarium_app::app_updates::AppUpdates>>,
     /// One language server per server kind and project root.
     pub clients: BTreeMap<(ServerKind, PathBuf), LspClient>,
     /// Each project's toolchain environment, from the core.
@@ -632,6 +634,40 @@ impl Workspace {
             .collect()
     }
 
+    /// The status bar's item for Beamarium's own update, when there is one to show.
+    fn app_update_item(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        use beamarium_app::app_updates::{Button as UpdateButton, RELEASE_PAGE};
+        let (text, button) = self.app_updates.as_ref()?.status().shown()?;
+        let button = button.map(|b| {
+            Button::new("app-update")
+                .label(b.label())
+                .xsmall()
+                .outline()
+                .on_click(cx.listener(move |ws, _, _, cx| match b {
+                    UpdateButton::RestartToUpdate => {
+                        if ws.app_updates.as_ref().is_some_and(|u| u.apply()) {
+                            cx.quit();
+                        }
+                        cx.notify();
+                    }
+                    UpdateButton::ShowRelease => {
+                        let _ = std::process::Command::new("open").arg(RELEASE_PAGE).spawn();
+                    }
+                }))
+        });
+        Some(
+            self.region("app_update")
+                .flex()
+                .items_center()
+                .gap_1()
+                .pl_2()
+                .border_l_1()
+                .border_color(cx.theme().border)
+                .child(text)
+                .children(button),
+        )
+    }
+
     /// The status bar's build item, counted from the rows of the Problems tab.
     pub fn build_status(&self, problems: &[editor::Problem]) -> Option<String> {
         let (project, build) = self.hotload.last_build.as_ref()?;
@@ -1119,6 +1155,7 @@ impl Render for Workspace {
         let problems_heading = problems::heading(problems.len(), cx);
         let problems_list = problems::list(&self.root, problems, self.editor.clone(), cx);
         let server_items = servers_view::status_items(self.shown_items(), cx);
+        let app_update = self.app_update_item(cx);
         let theme = cx.theme();
         let tests_heading: SharedString = match self.tests.read(cx).failed() {
             0 => "Tests".into(),
@@ -1311,7 +1348,8 @@ impl Render for Workspace {
             .child(self.status.label())
             .children(restart)
             .children(last_build.map(|text| self.region("build_status").child(text)))
-            .children(server_items);
+            .children(server_items)
+            .children(app_update);
 
         div()
             .relative()
@@ -1638,6 +1676,26 @@ fn main() {
             let (servers_tx, mut servers_changed) = futures::channel::mpsc::unbounded();
             let (diagnostics, mut published) = futures::channel::mpsc::unbounded();
             let changed = servers_tx.clone();
+            let app_updates = beamarium_servers::app_update::running_bundle().map(|running| {
+                let current =
+                    beamarium_servers::app_update::AppVersion::parse(env!("CARGO_PKG_VERSION"))
+                        .expect("the crate version is major.minor.patch");
+                let tx = servers_tx.clone();
+                Arc::new(beamarium_app::app_updates::AppUpdates::start(
+                    beamarium_servers::app_updates(),
+                    running,
+                    current,
+                    move || {
+                        let _ = tx.unbounded_send(());
+                    },
+                ))
+            });
+            let checks = app_updates.clone();
+            cx.on_action(move |_: &CheckForUpdates, _| {
+                if let Some(updates) = &checks {
+                    updates.check_now();
+                }
+            });
             let servers = Servers::new(
                 beamarium_servers::default_store,
                 Settings::load(data_dir.join("settings.json")),
@@ -1781,6 +1839,7 @@ fn main() {
                                 traces: traces.clone(),
                                 core,
                                 servers,
+                                app_updates: app_updates.clone(),
                                 clients: BTreeMap::new(),
                                 envs: BTreeMap::new(),
                                 changed,

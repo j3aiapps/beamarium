@@ -24,6 +24,7 @@ actions!(
         OpenProject,
         CloseProject,
         RestartCore,
+        CheckForUpdates,
         OpenSettings,
         Save,
         CloseTab,
@@ -91,6 +92,9 @@ const APP_MENU: &str = "Beamarium";
 const COMMANDS: &[Command] = &[
     app("Settings…", APP_MENU, false, Some("cmd-,"), || {
         Box::new(OpenSettings)
+    }),
+    app("Check for Updates…", APP_MENU, false, None, || {
+        Box::new(CheckForUpdates)
     }),
     app("Restart Core", APP_MENU, false, None, || {
         Box::new(RestartCore)
@@ -714,7 +718,16 @@ mod tests {
                 _ => "?".into(),
             })
             .collect();
-        assert_eq!(app, ["Settings…", "Restart Core", "-", "Quit Beamarium"]);
+        assert_eq!(
+            app,
+            [
+                "Settings…",
+                "Check for Updates…",
+                "Restart Core",
+                "-",
+                "Quit Beamarium"
+            ]
+        );
     }
 
     #[test]
