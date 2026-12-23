@@ -2,9 +2,10 @@
 //!
 //! A check asks for the latest release. A newer one downloads into `<dir>/<version>.partial/`,
 //! where its digest is checked against the one GitHub lists, the DMG is mounted read-only,
-//! and the app inside is copied out. The app must name the release's version and pass
-//! `codesign --verify`. Then the directory is renamed to `<dir>/<version>/`, so a crash at
-//! any step leaves only a `.partial` directory that the next check deletes.
+//! and the app inside is copied out. The app must name the release's version and be signed by
+//! the running app's [`Signer`], so a DMG that someone else put in a release never installs.
+//! Then the directory is renamed to `<dir>/<version>/`, so a crash at any step leaves only a
+//! `.partial` directory that the next check deletes.
 //!
 //! The running app is never changed. [`apply`] starts a script that waits for this process to
 //! end, moves the running bundle aside, moves the new one into its place, and opens it. If the
@@ -96,6 +97,8 @@ pub enum Checked {
     UpToDate,
     /// The latest release has no DMG for this Mac.
     NoBuild(AppVersion),
+    /// A newer release is out. Nothing was downloaded, as the check had no signer.
+    Available(AppVersion),
     /// The new app is unpacked and checked, ready for [`apply`].
     Ready {
         version: AppVersion,
@@ -129,6 +132,39 @@ impl From<io::Error> for UpdateError {
     }
 }
 
+/// Who must have signed an update: the running app's own designated requirement, which names
+/// its identifier and its Developer ID team. A renewed certificate of the team still meets it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signer(String);
+
+impl Signer {
+    /// The signer of `app`, or none when no Developer ID signed it, as for a local build.
+    pub fn of(app: &Path) -> Option<Signer> {
+        let out = Command::new("codesign")
+            .args(["-d", "-r-"])
+            .arg(app)
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        Signer::parse(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    fn parse(codesign: &str) -> Option<Signer> {
+        let requirement = codesign
+            .lines()
+            .find_map(|line| line.strip_prefix("designated => "))?;
+        [
+            "identifier ",
+            "anchor apple generic",
+            "certificate leaf[field.1.2.840.113635.100.6.1.13]",
+            "certificate leaf[subject.OU] = ",
+        ]
+        .iter()
+        .all(|part| requirement.contains(part))
+        .then(|| Signer(requirement.to_string()))
+    }
+}
+
 /// Checks for and prepares updates, keeping them under `dir`.
 pub struct Updates {
     dir: PathBuf,
@@ -149,10 +185,11 @@ impl Updates {
 
     /// Asks for the latest release and, when it is newer than `current`, makes it ready.
     /// `progress` gets the version and the downloaded fraction. An update made ready before
-    /// is not downloaded again.
+    /// is not downloaded again. Without a `signer` it only says that a release is available.
     pub fn check(
         &self,
         current: AppVersion,
+        signer: Option<&Signer>,
         progress: &mut dyn FnMut(AppVersion, f32),
     ) -> Result<Checked, UpdateError> {
         let body = match self.http.get(&self.api, None).map_err(UpdateError::Http)? {
@@ -167,14 +204,17 @@ impl Updates {
         let Some(dmg) = latest.dmg else {
             return Ok(Checked::NoBuild(latest.version));
         };
+        let Some(signer) = signer else {
+            return Ok(Checked::Available(latest.version));
+        };
         let ready = self.dir.join(latest.version.to_string()).join(APP);
-        if bundle_version(&ready) == Some(latest.version) {
+        if verify(&ready, latest.version, signer).is_ok() {
             return Ok(Checked::Ready {
                 version: latest.version,
                 app: ready,
             });
         }
-        let app = self.prepare(latest.version, &dmg, progress)?;
+        let app = self.prepare(latest.version, &dmg, signer, progress)?;
         self.keep(Some(latest.version))?;
         Ok(Checked::Ready {
             version: latest.version,
@@ -186,6 +226,7 @@ impl Updates {
         &self,
         version: AppVersion,
         dmg: &Asset,
+        signer: &Signer,
         progress: &mut dyn FnMut(AppVersion, f32),
     ) -> Result<PathBuf, UpdateError> {
         let expected = dmg.sha256.ok_or_else(|| {
@@ -217,7 +258,7 @@ impl Updates {
         let app = partial.join(APP);
         let unpacked = unpack(&file, &partial.join("mnt"), &app);
         let _ = fs::remove_file(&file);
-        if let Err(e) = unpacked.and_then(|()| verify(&app, version)) {
+        if let Err(e) = unpacked.and_then(|()| verify(&app, version, signer)) {
             let _ = fs::remove_dir_all(&partial);
             return Err(e);
         }
@@ -263,8 +304,8 @@ fn unpack(dmg: &Path, mount: &Path, app: &Path) -> Result<(), UpdateError> {
     copied
 }
 
-/// The app must be the release's version, and its signature must hold.
-fn verify(app: &Path, version: AppVersion) -> Result<(), UpdateError> {
+/// The app must be the release's version, and `signer`'s signature must hold.
+fn verify(app: &Path, version: AppVersion, signer: &Signer) -> Result<(), UpdateError> {
     match bundle_version(app) {
         Some(v) if v == version => {}
         found => {
@@ -276,6 +317,7 @@ fn verify(app: &Path, version: AppVersion) -> Result<(), UpdateError> {
     }
     run(Command::new("codesign")
         .args(["--verify", "--deep", "--strict"])
+        .arg(format!("-R={}", signer.0))
         .arg(app))
     .map_err(|e| UpdateError::Verification(format!("the app's signature: {e}")))
 }
@@ -450,11 +492,15 @@ mod tests {
         fs::create_dir_all(dir.path().join("0.1.0/Beamarium.app")).unwrap();
         fs::create_dir_all(dir.path().join("0.2.0.partial")).unwrap();
         let u = updates(dir.path(), release("v0.2.0", &[]), vec![]);
-        let checked = u.check(AppVersion(0, 2, 0), &mut |_, _| {}).unwrap();
+        let checked = u
+            .check(AppVersion(0, 2, 0), Some(&signer()), &mut |_, _| {})
+            .unwrap();
         assert_eq!(checked, Checked::UpToDate);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
         let u = updates(dir.path(), release("v0.3.0", &[]), vec![]);
-        let checked = u.check(AppVersion(0, 2, 0), &mut |_, _| {}).unwrap();
+        let checked = u
+            .check(AppVersion(0, 2, 0), Some(&signer()), &mut |_, _| {})
+            .unwrap();
         assert_eq!(checked, Checked::NoBuild(AppVersion(0, 3, 0)));
     }
 
@@ -469,11 +515,73 @@ mod tests {
         let u = updates(dir.path(), json, b"dmg".to_vec());
         let mut seen = vec![];
         let err = u
-            .check(AppVersion(0, 1, 0), &mut |v, f| seen.push((v, f)))
+            .check(AppVersion(0, 1, 0), Some(&signer()), &mut |v, f| {
+                seen.push((v, f))
+            })
             .unwrap_err();
         assert!(matches!(err, UpdateError::Verification(ref e) if e.contains("digest")));
         assert_eq!(seen, [(AppVersion(0, 2, 0), 1.0)]);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// A signer that the ad-hoc signed `fake_app` meets, as no test has a Developer ID.
+    fn signer() -> Signer {
+        Signer("identifier \"dev.beamarium.Beamarium\"".into())
+    }
+
+    const DEVELOPER_ID: &str = "identifier \"dev.beamarium.Beamarium\" and anchor apple generic \
+        and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ \
+        and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ \
+        and certificate leaf[subject.OU] = \"ABCDE12345\"";
+
+    #[test]
+    fn only_a_developer_id_signature_names_a_signer() {
+        let signed = format!("designated => {DEVELOPER_ID}\n");
+        assert_eq!(Signer::parse(&signed), Some(Signer(DEVELOPER_ID.into())));
+        for unsigned in [
+            "# designated => cdhash H\"f8edc235\"\n",
+            "designated => cdhash H\"f8\"\n",
+            "",
+        ] {
+            assert_eq!(Signer::parse(unsigned), None, "{unsigned}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join(APP);
+        fake_app(&app, "0.1.0");
+        assert_eq!(Signer::of(&app), None);
+    }
+
+    #[test]
+    fn an_update_by_another_signer_is_refused_even_when_it_was_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let dmg = dmg_of("0.2.0");
+        let digest = hex(&sha256(&dmg));
+        let json = release(
+            "v0.2.0",
+            &[("Beamarium-0.2.0-macos-arm64.dmg", Some(digest.as_str()))],
+        );
+        fake_app(&dir.path().join("0.2.0").join(APP), "0.2.0");
+        let u = updates(dir.path(), json, dmg);
+        let team = Signer(DEVELOPER_ID.into());
+        let err = u
+            .check(AppVersion(0, 1, 0), Some(&team), &mut |_, _| {})
+            .unwrap_err();
+        assert!(
+            matches!(err, UpdateError::Verification(ref e) if e.contains("requirement")),
+            "{err}"
+        );
+        assert!(!dir.path().join("0.2.0.partial").exists());
+    }
+
+    #[test]
+    fn without_a_signer_nothing_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let json = release("v0.2.0", &[("Beamarium-0.2.0-macos-arm64.dmg", None)]);
+        let u = updates(dir.path(), json, vec![]);
+        let checked = u
+            .check(AppVersion(0, 1, 0), None, &mut |_, _| panic!("downloaded"))
+            .unwrap();
+        assert_eq!(checked, Checked::Available(AppVersion(0, 2, 0)));
     }
 
     /// A bundle as `bundle-macos.sh` makes one, ad-hoc signed.
@@ -483,6 +591,7 @@ mod tests {
             at.join("Contents/Info.plist"),
             format!(
                 "<plist><dict><key>CFBundleExecutable</key><string>beamarium</string>\
+                 <key>CFBundleIdentifier</key><string>dev.beamarium.Beamarium</string>\
                  <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"
             ),
         )
@@ -541,7 +650,9 @@ mod tests {
         );
         let ready = dir.path().join("0.2.0/Beamarium.app");
         for _ in 0..2 {
-            let checked = u.check(AppVersion(0, 1, 0), &mut |_, _| {}).unwrap();
+            let checked = u
+                .check(AppVersion(0, 1, 0), Some(&signer()), &mut |_, _| {})
+                .unwrap();
             assert_eq!(
                 checked,
                 Checked::Ready {
@@ -570,7 +681,9 @@ mod tests {
             &[("Beamarium-0.2.0-macos-arm64.dmg", Some(digest.as_str()))],
         );
         let u = updates(other.path(), json, dmg);
-        let err = u.check(AppVersion(0, 1, 0), &mut |_, _| {}).unwrap_err();
+        let err = u
+            .check(AppVersion(0, 1, 0), Some(&signer()), &mut |_, _| {})
+            .unwrap_err();
         assert!(matches!(err, UpdateError::Verification(ref e) if e.contains("0.1.9")));
         assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
     }

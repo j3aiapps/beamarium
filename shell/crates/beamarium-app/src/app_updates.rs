@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use beamarium_servers::app_update::{self, AppVersion, Checked, Updates};
+use beamarium_servers::app_update::{self, AppVersion, Checked, Signer, Updates};
 
 use crate::servers::CHECK_EVERY;
 
@@ -27,7 +27,8 @@ pub enum Status {
         app: PathBuf,
     },
     /// A newer version is out, but this copy of the app cannot replace itself, as when it
-    /// runs from a disk image or a folder this account cannot change.
+    /// runs from a disk image or a folder this account cannot change, or no Developer ID
+    /// signed it.
     Manual {
         version: AppVersion,
     },
@@ -94,8 +95,11 @@ impl AppUpdates {
         let status = Arc::new(Mutex::new(Status::Quiet));
         let (asks, asked) = mpsc::channel::<()>();
         let shared = status.clone();
-        let replaceable = app_update::replaceable(&running);
+        let bundle = running.clone();
         thread::spawn(move || {
+            let signer = app_update::replaceable(&bundle)
+                .then(|| Signer::of(&bundle))
+                .flatten();
             let set = |s: Status| {
                 *shared.lock().unwrap() = s;
                 notify();
@@ -105,15 +109,11 @@ impl AppUpdates {
                 if asked_now {
                     set(Status::Checking);
                 }
-                let checked = updates.check(current, &mut |version, fraction| {
-                    if replaceable {
-                        set(Status::Downloading { version, fraction })
-                    }
+                let checked = updates.check(current, signer.as_ref(), &mut |version, fraction| {
+                    set(Status::Downloading { version, fraction })
                 });
                 let next = match checked {
-                    Ok(Checked::Ready { version, .. }) if !replaceable => {
-                        Status::Manual { version }
-                    }
+                    Ok(Checked::Available(version)) => Status::Manual { version },
                     Ok(Checked::Ready { version, app }) => Status::Ready { version, app },
                     Ok(Checked::UpToDate) if asked_now => {
                         Status::Told(format!("Beamarium {current} is up to date"))
