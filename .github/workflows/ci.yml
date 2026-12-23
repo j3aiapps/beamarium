@@ -75,8 +75,59 @@ jobs:
         with:
           otp-version: "29"
           elixir-version: "1.20"
-      - name: Build the DMG
+      # The build runs before the certificate is loaded, so no dependency's build script can
+      # reach it.
+      - name: Build the app
+        run: sh shell/scripts/bundle-macos.sh
+      - name: Load the signing certificate and the notary key
+        env:
+          P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+        run: |
+          if [ -z "$P12" ] || [ -z "$NOTARY_KEY_P8" ]; then
+            if [ "$GITHUB_REF_TYPE" = tag ]; then
+              echo "::error::a release needs the signing and notary secrets"
+              exit 1
+            fi
+            echo "::warning::no signing secrets, so the DMG is not signed"
+            exit 0
+          fi
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 24)
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -f pkcs12 \
+            -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          # Apple's intermediate that issued the certificate, which an exported .p12 may lack.
+          curl -fsSL -o "$RUNNER_TEMP/g2.cer" \
+            https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          security import "$RUNNER_TEMP/g2.cer" -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" \
+            "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$keychain" |
+            awk '/Developer ID Application/ {print $2; exit}')
+          [ -n "$identity" ] ||
+            { echo "::error::the certificate is no valid Developer ID Application"; exit 1; }
+          printf '%s\n' "$NOTARY_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+          echo "BEAMARIUM_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "NOTARY_KEY_FILE=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+      - name: Sign, notarize and pack the DMG
+        env:
+          BEAMARIUM_SKIP_BUILD: "1"
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
         run: sh shell/scripts/package-macos.sh dist
+      - name: Remove the certificate and the key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary.p8"
       - uses: actions/upload-artifact@v4
         with:
           name: beamarium-macos
@@ -88,9 +139,6 @@ jobs:
         run: |
           cat > notes.md <<NOTES
           Open the DMG and drag Beamarium to Applications.
-
-          This build is not signed by Apple yet, so macOS blocks it the first time. Open it
-          once, then choose Open Anyway in System Settings, Privacy & Security.
 
           Beamarium runs on Apple silicon. Its core carries its own Erlang. A project still
           builds, tests and runs with the Erlang and Elixir it uses.
