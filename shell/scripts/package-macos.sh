@@ -6,7 +6,8 @@
 # BEAMARIUM_SKIP_BUILD=1 packs the app bundle-macos.sh built before.
 # BEAMARIUM_SIGN_IDENTITY, a Developer ID Application identity, signs the app and the DMG.
 # NOTARY_KEY_FILE, NOTARY_KEY_ID and NOTARY_ISSUER_ID, an App Store Connect API key, then
-# have Apple notarize the DMG, and staple the ticket to it.
+# have Apple notarize the DMG, and staple the ticket to it. On a Mac, NOTARY_PROFILE can name
+# a key that `xcrun notarytool store-credentials <profile>` keeps in the keychain instead.
 set -eu
 shell=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-"$shell/target/release/dist"}
@@ -14,7 +15,8 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$shell/Cargo.toml" | head -1)
 app="$shell/target/release/bundle/Beamarium.app"
 dmg="$out/Beamarium-$version-macos-$(uname -m).dmg"
 identity=${BEAMARIUM_SIGN_IDENTITY:-}
-if [ -n "${NOTARY_KEY_FILE:-}" ] && [ -z "$identity" ]; then
+notarize=${NOTARY_PROFILE:-}${NOTARY_KEY_FILE:-}
+if [ -n "$notarize" ] && [ -z "$identity" ]; then
   echo "notarizing needs BEAMARIUM_SIGN_IDENTITY" >&2
   exit 1
 fi
@@ -32,10 +34,14 @@ rm -f "$dmg" "$dmg.sha256"
 hdiutil create -quiet -volname Beamarium -srcfolder "$stage" -fs HFS+ -format UDZO "$dmg"
 [ -z "$identity" ] || codesign --timestamp --sign "$identity" "$dmg"
 
-if [ -n "${NOTARY_KEY_FILE:-}" ]; then
+if [ -n "$notarize" ]; then
   notary() {
-    xcrun notarytool "$@" \
-      --key "$NOTARY_KEY_FILE" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID"
+    if [ -n "${NOTARY_PROFILE:-}" ]; then
+      xcrun notarytool "$@" --keychain-profile "$NOTARY_PROFILE"
+    else
+      xcrun notarytool "$@" \
+        --key "$NOTARY_KEY_FILE" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID"
+    fi
   }
   result="$stage/notary.plist"
   notary submit "$dmg" --wait --timeout 30m --output-format plist > "$result" || cat "$result"
