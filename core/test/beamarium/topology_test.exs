@@ -216,7 +216,9 @@ defmodule Beamarium.TopologyTest.ManyProcs do
        %{project: project, node: node} do
     target = String.to_atom(node)
     cookie = :erpc.call(target, :erlang, :get_cookie, [])
-    peer = start_external(cookie)
+    # The project's node finds the peer by its host, which must be one that is loopback on
+    # every computer.
+    peer = start_external(cookie, "ok.", System.find_executable("erl"), "localhost")
     true = :erpc.call(target, :net_kernel, :connect_node, [String.to_atom(peer)])
 
     subscribe(3, project, node, %{view: :cluster})

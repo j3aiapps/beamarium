@@ -144,12 +144,22 @@ defmodule Beamarium.ProjectNode do
       name = :"beamarium_core_#{random(8)}@localhost"
       opts = %{name_domain: :shortnames, dist_listen: false, hidden: true}
 
+      reach_this_computer_by_loopback()
+
       case :net_kernel.start(name, opts) do
         {:ok, _} -> :ok
         {:error, {:already_started, _}} -> :ok
         error -> error
       end
     end
+  end
+
+  # A user's node is named after this computer's hostname, which some Macs resolve to their
+  # network address. An epmd that Beamarium started answers on loopback alone, so a lookup
+  # there would find no node. This holds for the core's own lookups only.
+  defp reach_this_computer_by_loopback do
+    :ok = :inet_db.add_host({127, 0, 0, 1}, [String.to_charlist(short_host())])
+    :ok = :inet_db.set_lookup([:file | List.delete(:inet_db.res_option(:lookup), :file)])
   end
 
   ## gen_statem
@@ -390,12 +400,14 @@ defmodule Beamarium.ProjectNode do
         "BM_READY" => files.ready
       })
 
+    {epmd_flags, epmd_address} = epmd()
+
     port_env =
       Enum.map(env, fn {k, v} -> {String.to_charlist(k), String.to_charlist(v)} end) ++
         Enum.map(~w(BEAMARIUM_SOCKET ERL_CRASH_DUMP_SECONDS), &{String.to_charlist(&1), false}) ++
-        [{~c"ERL_EPMD_ADDRESS", epmd_address()}]
+        [{~c"ERL_EPMD_ADDRESS", epmd_address}]
 
-    argv = command(data.kind, data.project, name, cookie, flags)
+    argv = command(data.kind, data.project, name, cookie, epmd_flags ++ flags)
     spawned_at = now_ms()
 
     opts = [:exit_status, args: ["-c", wrapper(), "sh" | argv], cd: data.project, env: port_env]
@@ -406,15 +418,16 @@ defmodule Beamarium.ProjectNode do
     end
   end
 
-  # `erl` starts an epmd on every boot, which exits when port 4369 is taken. With
-  # ERL_EPMD_ADDRESS set, that epmd binds loopback beside one already listening on every
-  # address, and shadows it for each lookup through 127.0.0.1, so the user's nodes vanish.
-  # The address is set only when no epmd answers. The node's own port stays on loopback
+  # The flags and the ERL_EPMD_ADDRESS that leave one epmd running. `erl` starts an epmd on
+  # every boot, and one that binds loopback and one that binds every address do not exclude
+  # each other. Beside a user's epmd, one on loopback would hide the user's nodes. Beside one
+  # on loopback, one on every address would open port 4369 to the network. So a node starts
+  # an epmd, on loopback, only when none answers. The node's own port stays on loopback
   # either way, through `inet_dist_use_interface`.
-  defp epmd_address do
+  defp epmd do
     case :erl_epmd.names({127, 0, 0, 1}) do
-      {:ok, _} -> false
-      _ -> ~c"127.0.0.1"
+      {:ok, _} -> {~w(-start_epmd false), false}
+      _ -> {[], ~c"127.0.0.1"}
     end
   end
 

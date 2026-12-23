@@ -75,15 +75,20 @@ defmodule Beamarium.NodeCase do
   @doc """
   Starts a plain `erl` node outside Beamarium, the way a user runs one, after running
   `eval` on it. Returns its full name, and kills it when the test ends. `erl` is the `erl` to
-  run when it is not the one in `PATH`.
+  run when it is not the one in `PATH`. `host` names the node, by default after this computer.
   """
-  def start_external(cookie, eval \\ "ok.", erl \\ System.find_executable("erl")) do
+  def start_external(
+        cookie,
+        eval \\ "ok.",
+        erl \\ System.find_executable("erl"),
+        host \\ hostname()
+      ) do
+    ensure_epmd()
     short = "bm_ext_#{System.unique_integer([:positive])}"
-    {:ok, host} = :inet.gethostname()
 
     # The node joins distribution only after `eval`, so nobody reaches it half set up.
     join =
-      "{ok, _} = net_kernel:start('#{short}', \#{name_domain => shortnames}), " <>
+      "{ok, _} = net_kernel:start('#{short}@#{host}', \#{name_domain => shortnames}), " <>
         "erlang:set_cookie('#{cookie}')."
 
     args =
@@ -93,20 +98,34 @@ defmodule Beamarium.NodeCase do
     port = Port.open({:spawn_executable, erl}, [:binary, args: args])
     {:os_pid, os_pid} = Port.info(port, :os_pid)
     ExUnit.Callbacks.on_exit(fn -> System.cmd("kill", ["-9", "#{os_pid}"]) end)
-    await_registered(short, host, 100)
+    await_registered(short, 100)
     "#{short}@#{host}"
   end
 
-  defp await_registered(_short, _host, 0), do: flunk("the external node never registered")
+  defp hostname do
+    {:ok, host} = :inet.gethostname()
+    List.to_string(host)
+  end
 
-  defp await_registered(short, host, tries) do
-    case :erl_epmd.port_please(String.to_charlist(short), host) do
+  # `erl -sname` starts an epmd when none runs, but `net_kernel:start` in a running node does
+  # not. This one answers on loopback alone, as an epmd that Beamarium starts does.
+  defp ensure_epmd do
+    with {:error, _} <- :erl_epmd.names({127, 0, 0, 1}) do
+      epmd = Path.join([:code.root_dir(), "erts-#{:erlang.system_info(:version)}", "bin", "epmd"])
+      {_, 0} = System.cmd(epmd, ["-daemon", "-address", "127.0.0.1"])
+    end
+  end
+
+  defp await_registered(_short, 0), do: flunk("the external node never registered")
+
+  defp await_registered(short, tries) do
+    case :erl_epmd.port_please(String.to_charlist(short), {127, 0, 0, 1}) do
       {:port, _, _} ->
         :ok
 
       _ ->
         Process.sleep(100)
-        await_registered(short, host, tries - 1)
+        await_registered(short, tries - 1)
     end
   end
 
