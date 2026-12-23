@@ -177,6 +177,34 @@ defmodule Beamarium.ProjectNodeTest do
     assert Node.list(:connected) == []
   end
 
+  @tag :tmp_dir
+  test "attaching finds a node when this computer's hostname leads to the network",
+       %{project: project, tmp_dir: tmp_dir} do
+    cookie = "bm#{System.unique_integer([:positive])}"
+    external = start_external(cookie)
+
+    # As a core that has not reached any node yet, on a Mac whose hostname is no loopback
+    # name. 192.0.2.1 is an address that no computer has.
+    {:ok, host} = :inet.gethostname()
+    hosts = Path.join(tmp_dir, "hosts")
+    File.write!(hosts, "192.0.2.1 #{host}\n")
+    before = :inet_db.res_option(:hosts_file)
+    lookup = :inet_db.res_option(:lookup)
+
+    on_exit(fn ->
+      :inet_db.set_hosts_file(before)
+      :inet_db.set_lookup(lookup)
+    end)
+
+    :inet_db.del_host({127, 0, 0, 1})
+    :ok = :inet_db.set_hosts_file(String.to_charlist(hosts))
+    :ok = :inet_db.set_lookup([:file, :native])
+    assert :inet.getaddr(host, :inet) == {:ok, {192, 0, 2, 1}}
+
+    ProjectNode.attach(project, external, cookie)
+    assert %{state: :up, managed: false} = await_state(project, [:up, :refused], 10_000)
+  end
+
   test "a detached node keeps no agent and no connection", %{project: project} do
     cookie = "bm#{System.unique_integer([:positive])}"
     external = start_external(cookie)

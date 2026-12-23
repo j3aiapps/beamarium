@@ -556,6 +556,9 @@ defmodule Beamarium.ProjectNode do
   # Runs in the probe. Any failure leaves the core disconnected from the node and the node
   # without the agent.
   defp attach_probe(target) do
+    # The lookup below comes before the core joins distribution.
+    reach_this_computer_by_loopback()
+
     if registered?(target.node) do
       case reach(target, true) do
         {:reached, _, _} = reached ->
