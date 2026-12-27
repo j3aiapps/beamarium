@@ -98,6 +98,20 @@ defmodule Beamarium.Protocol do
   }
 
   @langs %{"elixir" => :elixir, "erlang" => :erlang}
+
+  @completion [
+    label: :string,
+    kind:
+      {:enum,
+       %{
+         "variable" => :variable,
+         "function" => :function,
+         "macro" => :macro,
+         "module" => :module,
+         "field" => :field
+       }},
+    detail: :string
+  ]
   @sorts %{"memory" => :memory, "mailbox" => :mailbox, "reductions" => :reductions}
 
   @views %{
@@ -231,6 +245,19 @@ defmodule Beamarium.Protocol do
       {Procs, [id: :int, project: :string, node: :string, sort: {:enum, @sorts}, limit: :int]},
     "eval" =>
       {Eval, [id: :int, project: :string, node: :string, lang: {:enum, @langs}, code: :string]},
+    "complete" =>
+      {Complete,
+       [id: :int, project: :string, node: :string, lang: {:enum, @langs}, code: :string]},
+    "completed" =>
+      {Completed,
+       [
+         id: :int,
+         project: :string,
+         node: :string,
+         size: :int,
+         items: {:list, {:map, @completion}},
+         error: {:nullable, :string}
+       ]},
     "eval_stop" => {EvalStop, [project: :string, node: :string]},
     "build_project" => {BuildProject, [project: :string]},
     "trace_toggle" =>

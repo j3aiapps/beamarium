@@ -878,6 +878,7 @@ fn query(what: &str, window: &Window, ws: &Workspace, cx: &App) -> Result<String
         "window" => json!(ws.window_state(cx)),
         "console" => {
             let console = ws.console.read(cx);
+            let menu = console.editor.read(cx).completion_menu_state();
             json!({
                 "shown": ws.bottom == crate::BottomTab::Console,
                 "lang": console.model.lang,
@@ -885,6 +886,12 @@ fn query(what: &str, window: &Window, ws: &Workspace, cx: &App) -> Result<String
                 "input": console.model.input,
                 "running": console.model.running.is_some(),
                 "cursor": console.editor.read(cx).cursor(),
+                "suggestions": menu.open.then(|| {
+                    menu.items
+                        .iter()
+                        .map(|i| json!([i.label, i.detail]))
+                        .collect::<Vec<_>>()
+                }),
             })
         }
         "palette" => match &ws.palette {

@@ -9,7 +9,7 @@ defmodule Beamarium.ProtocolFixturesTest do
     files = Path.wildcard(Path.join(@fixtures, "*.json"))
 
     assert Enum.map(files, &Path.basename/1) ==
-             ~w(build_failed.json build_ok.json build_project.json build_running.json diff.json ended.json
+             ~w(build_failed.json build_ok.json build_project.json build_running.json complete.json completed.json diff.json ended.json
                 eval.json eval_stop.json evaluated.json expand.json expanded.json hello.json kill_old_code.json node_attach.json node_booting.json
                 node_build_failed.json node_building.json node_exited.json node_lost.json
                 node_refused.json node_start.json node_stop.json node_stopped.json

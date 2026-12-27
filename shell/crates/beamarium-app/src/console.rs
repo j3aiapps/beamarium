@@ -4,10 +4,13 @@
 //! written under it, with a new prompt. The node keeps the bindings while it runs.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use beamarium_app::core_client::CoreClient;
-use beamarium_protocol::{Lang, ToCore};
+use beamarium_lsp::lsp_types::CompletionItem;
+use beamarium_protocol::{Completion, Lang, ToCore};
+use futures::channel::oneshot;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
@@ -15,10 +18,13 @@ use gpui::{
     div, px,
 };
 use gpui_component::ActiveTheme as _;
-use gpui_component::input::{Editor, EditorState, InputEvent, MoveDown, MoveUp, Position};
+use gpui_component::input::{
+    Editor, EditorState, Enter, IndentInline, InputEvent, MoveDown, MoveUp, Position, Rope,
+};
 use gpui_component::tooltip::Tooltip;
 
 use crate::runtime::RuntimePanel;
+use crate::suggest::{self, Suggest};
 
 /// The most inputs Up goes back through.
 const HISTORY: usize = 500;
@@ -202,7 +208,21 @@ pub struct Console {
     window: gpui::AnyWindowHandle,
     core: Arc<CoreClient>,
     runtime: Entity<RuntimePanel>,
+    /// The names asked for last, until the node gives them.
+    asked: Option<Asked>,
+    /// The names that the open menu shows.
+    found: suggest::Found,
+    /// Whether Up or Down went into the open menu, after which Enter takes its name. Until
+    /// then Enter evaluates, as it does with no menu.
+    chose_name: bool,
     _editor: Subscription,
+}
+
+struct Asked {
+    id: u64,
+    text: Rope,
+    offset: usize,
+    reply: oneshot::Sender<Vec<CompletionItem>>,
 }
 
 fn language(lang: Lang) -> &'static str {
@@ -228,6 +248,10 @@ impl Console {
                 .submit_on_enter(true)
                 .default_value(model.text())
         });
+        let provider = Rc::new(Suggest(cx.entity().downgrade()));
+        editor.update(cx, |editor, _| {
+            editor.lsp_mut().completion_provider = Some(provider)
+        });
         let _editor = cx.subscribe_in(
             &editor,
             window,
@@ -245,6 +269,9 @@ impl Console {
             window: window.window_handle(),
             core,
             runtime,
+            asked: None,
+            found: suggest::Found::default(),
+            chose_name: false,
             _editor,
         }
     }
@@ -290,6 +317,122 @@ impl Console {
         let value = self.editor.read(cx).value().to_string();
         if !self.model.edited(&value) {
             self.write(window, cx);
+            return;
+        }
+        if self.menu_open(cx) {
+            self.narrow(cx);
+        }
+    }
+
+    fn menu_open(&self, cx: &App) -> bool {
+        self.editor.read(cx).completion_menu_state().open
+    }
+
+    /// Fits the open menu to the text after an edit. The node's next names replace them.
+    fn narrow(&mut self, cx: &mut Context<Self>) {
+        self.chose_name = false;
+        self.editor.update(cx, |editor, cx| {
+            let (text, cursor) = (editor.text().clone(), editor.cursor());
+            if self.found.narrow(&text, cursor) {
+                let range = self.found.start..cursor;
+                let word = text.slice(range.clone()).to_string();
+                let items = suggest::items(&self.found.names, range, &text);
+                editor.present_completion_items(self.found.start, word, items, cx);
+            } else {
+                editor.dismiss_completion_overlay(cx);
+            }
+        });
+    }
+
+    /// Asks the node which names the input can end in at `offset` of the buffer. `None`
+    /// where there is no node, or no input to go on with.
+    pub fn suggest(
+        &mut self,
+        text: &Rope,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<oneshot::Receiver<Vec<CompletionItem>>> {
+        self.asked = None;
+        let from = self.model.frozen.len();
+        if self.model.running.is_some() || offset <= from || offset > text.len() {
+            return None;
+        }
+        let (project, node) = self.target(cx)?;
+        let (lang, code) = (self.model.lang, text.slice(from..offset).to_string());
+        let id = self.core.request(|id| ToCore::Complete {
+            id,
+            project,
+            node,
+            lang,
+            code,
+        });
+        let (reply, answer) = oneshot::channel();
+        self.asked = Some(Asked {
+            id,
+            text: text.clone(),
+            offset,
+            reply,
+        });
+        Some(answer)
+    }
+
+    /// The node gave the names for request `id`, which replace `size` bytes before the
+    /// cursor. Names for text that has changed since are of no use.
+    pub fn suggested(&mut self, id: u64, size: usize, names: Vec<Completion>) {
+        let Some(asked) = self.asked.take_if(|asked| asked.id == id) else {
+            return;
+        };
+        let start = asked.offset.saturating_sub(size);
+        let items = suggest::items(&names, start..asked.offset, &asked.text);
+        self.found = suggest::Found { start, names };
+        self.chose_name = false;
+        let _ = asked.reply.send(items);
+    }
+
+    /// Tab takes the name the menu is on, or asks for names. At the start of a line it
+    /// indents.
+    fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.menu_open(cx);
+        let after_name = {
+            let editor = self.editor.read(cx);
+            let before = editor.text().slice(..editor.cursor());
+            before.chars().last().is_some_and(suggest::in_name)
+        };
+        if !open && !after_name {
+            return;
+        }
+        match open {
+            true => self.take_name(window, cx),
+            false => self
+                .editor
+                .update(cx, |editor, cx| editor.show_completions(window, cx)),
+        }
+        cx.stop_propagation();
+    }
+
+    /// Writes the name that the open menu is on, and closes the menu.
+    fn take_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let take = Enter {
+            secondary: false,
+            shift: false,
+        };
+        self.editor.update(cx, |editor, cx| {
+            editor.route_overlay_action(Box::new(take), window, cx);
+        });
+    }
+
+    /// Enter evaluates, and closes the menu, unless Up or Down chose a name in it.
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.menu_open(cx) {
+            return;
+        }
+        if self.chose_name {
+            self.take_name(window, cx);
+            // The menu lets the key through, which would also start a new line.
+            cx.stop_propagation();
+        } else {
+            self.editor
+                .update(cx, |editor, cx| editor.dismiss_completion_overlay(cx));
         }
     }
 
@@ -413,6 +556,7 @@ impl Console {
 
     /// The core went away: an answer that was due will not come.
     pub fn lost(&mut self, why: &str, cx: &mut Context<Self>) {
+        self.asked = None;
         if self.model.running.is_some() {
             self.model.wrote("", &format!("** {why}"));
             self.changed(cx);
@@ -425,8 +569,12 @@ impl Console {
     }
 
     /// Up or Down on a one-line input, with the cursor in it, walks the earlier inputs.
-    /// Anywhere else the key moves the cursor.
+    /// Anywhere else the key moves the cursor, and in an open menu it moves to a name.
     fn recall(&mut self, older: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_open(cx) {
+            self.chose_name = true;
+            return;
+        }
         let in_input = self.editor.read(cx).cursor() >= self.model.frozen.len();
         if !in_input || self.model.input.contains('\n') || self.model.running.is_some() {
             return;
@@ -506,6 +654,10 @@ impl Render for Console {
             .capture_action(
                 cx.listener(|console, _: &MoveDown, window, cx| console.recall(false, window, cx)),
             )
+            .capture_action(
+                cx.listener(|console, _: &IndentInline, window, cx| console.tab(window, cx)),
+            )
+            .capture_action(cx.listener(|console, _: &Enter, window, cx| console.enter(window, cx)))
             .capture_key_down(
                 cx.listener(|console, event: &gpui::KeyDownEvent, window, cx| {
                     let key = &event.keystroke;

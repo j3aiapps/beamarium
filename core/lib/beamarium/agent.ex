@@ -19,6 +19,7 @@ defmodule Beamarium.Agent do
   @max_limit 1_000
   # The most characters of a value the REPL shows.
   @eval_limit 20_000
+  @completion_limit 100
   # A macro is the project's own code, so expanding gets longer than other calls.
   @expand_timeout 15_000
 
@@ -104,6 +105,34 @@ defmodule Beamarium.Agent do
         error
     end
   end
+
+  @completion_kinds [:variable, :function, :macro, :module, :field]
+
+  @doc """
+  The names that `code`, the REPL's input up to the cursor, can end in. An item's `label`
+  replaces the last `size` bytes of `code`.
+  """
+  @spec complete(node(), :elixir | :erlang, String.t()) ::
+          {:ok, %{size: non_neg_integer(), items: [map()]}} | {:error, term()}
+  def complete(node, lang, code) when lang in [:elixir, :erlang] and is_binary(code) do
+    request = %{lang: lang, code: code, limit: @completion_limit}
+
+    with {:ok, %{size: size, items: items}} when is_integer(size) and is_list(items) <-
+           call(node, :complete, [request]),
+         true <- Enum.all?(items, &completion?/1) do
+      {:ok, %{size: size, items: items}}
+    else
+      {:error, _} = error -> error
+      other -> {:error, {:bad_reply, other}}
+    end
+  end
+
+  defp completion?(%{label: label, kind: kind, detail: detail} = item),
+    do:
+      map_size(item) == 3 and is_binary(label) and is_binary(detail) and
+        kind in @completion_kinds
+
+  defp completion?(_), do: false
 
   @doc """
   Expands the Elixir macro call at `line` and `column` of `text`, both counted from 1. The

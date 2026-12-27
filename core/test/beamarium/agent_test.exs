@@ -111,6 +111,71 @@ defmodule Beamarium.AgentTest do
     assert other != pid
   end
 
+  test "names complete from the project, its libraries and OTP", %{node: node} do
+    assert labels(node, :elixir, "ToyMix.Co") == {2, ["Counter"]}
+    assert labels(node, :elixir, "x = ToyMix.Counter.gre") == {3, ["greet"]}
+    assert labels(node, :elixir, ":lis") == {4, [":lists"]}
+    assert labels(node, :elixir, "[1] |> :lists.rev") == {3, ["reverse"]}
+    assert labels(node, :elixir, "defmod") == {6, ["defmodule"]}
+    assert labels(node, :erlang, "X = lists:rev") == {3, ["reverse"]}
+    assert labels(node, :erlang, "list_to_ex") == {10, ["list_to_existing_atom"]}
+
+    assert {:ok, %{items: [%{label: "map_join", kind: :function, detail: "/2, /3"}]}} =
+             Agent.complete(node, :elixir, "Enum.map_j")
+
+    assert {:ok, %{items: items}} = Agent.complete(node, :elixir, "Enum.")
+    assert length(items) > 50
+  end
+
+  test "names complete from what the REPL has bound, imported and aliased", %{node: node} do
+    code = ~s|user = %{name: "a", address: %{city: 1}}; mod = Enum; import Bitwise; über = 1|
+    assert {:ok, %{error: nil}} = Agent.eval(node, :elixir, code)
+    assert {:ok, %{error: nil}} = Agent.eval(node, :elixir, "alias ToyMix.Counter, as: Cnt")
+    assert {:ok, %{error: nil}} = Agent.eval(node, :erlang, "Users = 1")
+
+    assert labels(node, :elixir, "use") == {3, ["user", "use"]}
+    assert labels(node, :elixir, "user.") == {0, ["address", "name"]}
+    assert labels(node, :elixir, "user.address.c") == {1, ["city"]}
+    assert labels(node, :elixir, "mod.count_u") == {7, ["count_until"]}
+    assert labels(node, :elixir, "ban") == {3, ["band"]}
+    assert labels(node, :elixir, "Cnt.gre") == {3, ["greet"]}
+    assert labels(node, :elixir, "üb") == {3, ["über"]}
+    assert labels(node, :erlang, "\#{a => Us") == {2, ["Users"]}
+  end
+
+  test "nothing completes in a string, a comment or an unknown value", %{node: node} do
+    assert {:ok, %{error: nil}} = Agent.eval(node, :elixir, "user = 1")
+
+    for code <- ["", "1.", ~s|"use|, "# use", ~s|"""\nuse|, "f().use", "user.", "Nope."] do
+      assert labels(node, :elixir, code) == {0, []}, code
+    end
+
+    for code <- [~s|"lis|, "% lis", "'lis", "nope:"] do
+      assert labels(node, :erlang, code) == {0, []}, code
+    end
+
+    assert labels(node, :elixir, ~S|"a #{use|) == {3, ["user", "use"]}
+  end
+
+  test "names complete while an evaluation runs, and typing makes no atom", %{node: node} do
+    running = Task.async(fn -> Agent.eval(node, :elixir, "Process.sleep(:infinity)") end)
+    Process.sleep(300)
+    assert labels(node, :elixir, "Enum.map_j") == {5, ["map_join"]}
+
+    name = "typed_#{System.unique_integer([:positive])}"
+
+    for {lang, code} <- [elixir: "#{name}.a", elixir: ":#{name}.a", erlang: "#{name}:a"] do
+      assert {1, []} = labels(node, lang, code)
+    end
+
+    assert_raise ErlangError, fn ->
+      :erpc.call(node, :erlang, :binary_to_existing_atom, [name])
+    end
+
+    assert Agent.eval_stop(node) == :ok
+    assert {:ok, %{error: "Interrupted"}} = Task.await(running)
+  end
+
   test "the REPL keeps its bindings through new loads of the agent", %{node: node} do
     assert {:ok, %{value: "7"}} = Agent.eval(node, :elixir, "kept = 7")
     assert {:ok, %{value: "8"}} = Agent.eval(node, :erlang, "Kept = 8")
@@ -343,5 +408,10 @@ defmodule Beamarium.AgentTest do
     %{pid: pid} = Enum.find(rows, &(&1.name == "ToyMix.Counter"))
     assert {:ok, %{state: "1"}} = Agent.proc_detail(node, pid)
     assert {:ok, ^node} = ProjectNode.target(project)
+  end
+
+  defp labels(node, lang, code) do
+    assert {:ok, %{size: size, items: items}} = Agent.complete(node, lang, code)
+    {size, Enum.map(items, & &1.label)}
   end
 end

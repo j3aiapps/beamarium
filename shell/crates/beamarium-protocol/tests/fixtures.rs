@@ -4,10 +4,11 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use beamarium_protocol::{
-    BuildDiagnostic, BuildState, Edge, EdgeKind, Graph, GraphDiff, Lang, ModuleReload, NodeRole,
-    NodeState, OldCodeProc, ProcAction, ProcInfo, ProcRow, ProcSort, Project, ProjectKind,
-    SavedFile, Severity, Shown, TestOutcome, TestResult, ToCore, ToShell, TraceEvent, TraceKind,
-    TracePoint, Vertex, VertexInfo, View, decode, encode, read_frame, write_frame,
+    BuildDiagnostic, BuildState, Completion, CompletionKind, Edge, EdgeKind, Graph, GraphDiff,
+    Lang, ModuleReload, NodeRole, NodeState, OldCodeProc, ProcAction, ProcInfo, ProcRow, ProcSort,
+    Project, ProjectKind, SavedFile, Severity, Shown, TestOutcome, TestResult, ToCore, ToShell,
+    TraceEvent, TraceKind, TracePoint, Vertex, VertexInfo, View, decode, encode, read_frame,
+    write_frame,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -23,6 +24,7 @@ fn to_core_name(m: &ToCore) -> &'static str {
         ToCore::ProcDetail { .. } => "proc_detail",
         ToCore::ProcAct { .. } => "proc_act",
         ToCore::Eval { .. } => "eval",
+        ToCore::Complete { .. } => "complete",
         ToCore::EvalStop { .. } => "eval_stop",
         ToCore::Expand { .. } => "expand",
         ToCore::BuildProject { .. } => "build_project",
@@ -61,6 +63,7 @@ fn to_shell_name(m: &ToShell) -> &'static str {
         ToShell::ProcView { .. } => "proc_view",
         ToShell::ProcActed { .. } => "proc_acted",
         ToShell::Evaluated { .. } => "evaluated",
+        ToShell::Completed { .. } => "completed",
         ToShell::Expanded { .. } => "expanded",
         ToShell::TestOutput { .. } => "test_output",
         ToShell::Tested { .. } => "tested",
@@ -121,6 +124,13 @@ fn to_core_examples() -> Vec<ToCore> {
             node: "beamarium_toy_mix_k3x9@localhost".into(),
             lang: Lang::Elixir,
             code: "IO.puts(\"hi\"); 1 + 2".into(),
+        },
+        ToCore::Complete {
+            id: 16,
+            project: "/work/toy_mix".into(),
+            node: "beamarium_toy_mix_k3x9@localhost".into(),
+            lang: Lang::Elixir,
+            code: "Enum.ma".into(),
         },
         ToCore::EvalStop {
             project: "/work/toy_mix".into(),
@@ -522,6 +532,25 @@ fn to_shell_examples() -> Vec<ToShell> {
             node: NODE.into(),
             output: "hi\n".into(),
             value: Some("3".into()),
+            error: None,
+        },
+        ToShell::Completed {
+            id: 16,
+            project: "/work/toy_mix".into(),
+            node: NODE.into(),
+            size: 2,
+            items: vec![
+                Completion {
+                    label: "map".into(),
+                    kind: CompletionKind::Function,
+                    detail: "/2".into(),
+                },
+                Completion {
+                    label: "map_join".into(),
+                    kind: CompletionKind::Function,
+                    detail: "/2, /3".into(),
+                },
+            ],
             error: None,
         },
         ToShell::TestOutput {

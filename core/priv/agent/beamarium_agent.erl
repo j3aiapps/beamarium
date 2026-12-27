@@ -6,8 +6,8 @@
 -module(beamarium_agent).
 
 -export([info/0, procs/1, proc_detail/2, cluster/1, tree/2, tree_page/3, neighborhood/2,
-         sync_code/1, kill_old_code/2, expand/1, eval/1, eval_stop/0, upgraded/0, repl_keeper/0,
-         repl_keep/1, repl_worker/0, repl_io/2, trace_toggle/1, trace_clear/0, trace_take/1,
+         sync_code/1, kill_old_code/2, expand/1, eval/1, eval_stop/0, complete/1, upgraded/0,
+         repl_keeper/0, repl_keep/1, repl_worker/0, repl_io/2, trace_toggle/1, trace_clear/0, trace_take/1,
          tracer/0, trace_keep/1, proc_act/2]).
 
 info() ->
@@ -1075,6 +1075,281 @@ eval_stop() ->
         Keeper -> Keeper ! stop, ok
     end.
 
+%% Completes the name that `code`, the input up to the cursor, ends in. The reply is `size`,
+%% the bytes at the end of `code` that an item replaces, and at most `limit` items: the
+%% `label` to write, its `kind` and a `detail`. It runs none of the code, and makes no atom
+%% from what was typed.
+complete(#{lang := Lang, code := Code, limit := Limit})
+  when (Lang =:= erlang orelse Lang =:= elixir), is_binary(Code), is_integer(Limit) ->
+    {Word, Items} = case in_text(Lang, Code, []) of
+        true -> {<<>>, []};
+        false -> complete(Lang, Code)
+    end,
+    #{size => byte_size(Word), items => lists:sublist(Items, Limit)}.
+
+complete(erlang, Code) ->
+    %% A module and a colon before the word, or neither.
+    Pattern = <<"(?<![\\p{L}\\p{N}_@:.#?$'])(?:([a-z][\\p{L}\\p{N}_@]*):)?"
+                "((?:[\\p{L}_][\\p{L}\\p{N}_@]*)?)$">>,
+    case re:run(Code, Pattern, [unicode, {capture, all_but_first, binary}]) of
+        {match, [<<>>, <<>>]} ->
+            {<<>>, []};
+        {match, [<<>>, <<C, _/binary>> = Word]} when C >= $a, C =< $z ->
+            {Word, functions(Word, bifs(), function) ++ erlang_modules(Word, <<>>)};
+        {match, [<<>>, Word]} ->
+            {Word, items(Word, maps:get(names, known(erlang, [])), variable)};
+        {match, [Module, Word]} ->
+            {Word, module_functions(Word, Module)};
+        _ ->
+            {<<>>, []}
+    end;
+complete(elixir, Code) ->
+    %% Names with a dot after each, then the word.
+    Pattern = <<"(?<![\\p{L}\\p{N}_?!@:.\"')\\]}])((?::?[\\p{L}_][\\p{L}\\p{N}_@]*\\.)*)"
+                "((?::?[\\p{L}_][\\p{L}\\p{N}_@]*[?!]?)?)$">>,
+    case re:run(Code, Pattern, [unicode, {capture, all_but_first, binary}]) of
+        {match, [<<>>, <<>>]} ->
+            {<<>>, []};
+        {match, [<<>>, <<":", Word/binary>> = Whole]} ->
+            {Whole, erlang_modules(Word, <<":">>)};
+        {match, [<<>>, Word]} ->
+            Known = known(elixir, []),
+            case is_alias(Word) of
+                true ->
+                    Aliases = [Name || {Name, _} <- maps:get(aliases, Known)],
+                    {Word, elixir_modules(Word, <<"Elixir.">>, Aliases)};
+                false ->
+                    {Word, items(Word, maps:get(names, Known), variable) ++
+                           functions(Word, maps:get(functions, Known), function) ++
+                           functions(Word, maps:get(macros, Known), macro)}
+            end;
+        {match, [Before, Word]} ->
+            {Word, elixir_member(binary:split(Before, <<".">>, [global, trim_all]), Word)};
+        _ ->
+            {<<>>, []}
+    end.
+
+%% What can follow the names in `Path` and a dot.
+elixir_member([<<":", Module/binary>>], Word) ->
+    module_functions(Word, Module);
+elixir_member([First | Rest] = Path, Word) ->
+    case is_alias(First) of
+        true ->
+            Aliases = maps:get(aliases, known(elixir, [])),
+            Base = case lists:keyfind(First, 1, Aliases) of
+                {_, Full} -> Full;
+                false -> <<"Elixir.", First/binary>>
+            end,
+            Module = iolist_to_binary(lists:join(<<".">>, [Base | Rest])),
+            Modules = case Word =:= <<>> orelse is_alias(Word) of
+                true -> elixir_modules(Word, <<Module/binary, ".">>, []);
+                false -> []
+            end,
+            module_functions(Word, Module) ++ Modules;
+        false ->
+            case known(elixir, Path) of
+                #{module := Module} -> module_functions(Word, Module);
+                #{names := Names} -> items(Word, Names, field)
+            end
+    end.
+
+is_alias(<<C, _/binary>>) -> C >= $A andalso C =< $Z;
+is_alias(_) -> false.
+
+%% What the REPL has bound. For an empty `Path`, `names` are its variables, and for Elixir
+%% also the `functions` and `macros` it imports and its `aliases`. For the names of a
+%% variable and of keys under it, `names` are the keys there, or `module` is the module.
+known(Lang, Path) ->
+    case erlang:whereis(beamarium_repl) of
+        undefined ->
+            known(Lang, unbound(Lang), Path);
+        Keeper ->
+            Ref = erlang:monitor(process, Keeper),
+            Keeper ! {known, self(), Ref, Lang, Path},
+            receive
+                {Ref, Reply} -> erlang:demonitor(Ref, [flush]), Reply;
+                {'DOWN', Ref, process, _, _} -> known(Lang, unbound(Lang), Path)
+            after 1000 ->
+                erlang:demonitor(Ref, [flush]),
+                known(Lang, unbound(Lang), Path)
+            end
+    end.
+
+unbound(erlang) -> erl_eval:new_bindings();
+unbound(elixir) -> undefined.
+
+%% The keeper runs this, so the values stay with it and only names leave.
+known(erlang, Bindings, _) ->
+    #{names => [atom_to_binary(Name, utf8) || {Name, _} <- erl_eval:bindings(Bindings),
+                                              is_atom(Name)]};
+known(elixir, undefined, Path) ->
+    case code:ensure_loaded('Elixir.Code') of
+        {module, _} ->
+            known(elixir, {[], 'Elixir.Code':env_for_eval([{file, <<"repl">>}])}, Path);
+        _ ->
+            #{names => [], functions => [], macros => [], aliases => []}
+    end;
+known(elixir, {Binding, Env}, []) ->
+    Imported = fun(Key) -> lists:append([L || {_, L} <- maps:get(Key, Env)]) end,
+    #{names => [atom_to_binary(Name, utf8) || {Name, _} <- Binding, is_atom(Name)],
+      functions => Imported(functions),
+      macros => Imported(macros) ++ 'Elixir.Kernel.SpecialForms':'__info__'(macros),
+      aliases => [{elixir_name(atom_to_binary(As, utf8)), atom_to_binary(Module, utf8)}
+                  || {As, Module} <- maps:get(aliases, Env)]};
+known(elixir, {Binding, _}, [Name | Keys]) ->
+    Bound = case atom(Name) of
+        {ok, Variable} ->
+            case lists:keyfind(Variable, 1, Binding) of
+                {_, Value} -> {ok, Value};
+                false -> error
+            end;
+        error ->
+            error
+    end,
+    Found = lists:foldl(fun
+        (Key, {ok, Map}) when is_map(Map) ->
+            case atom(Key) of
+                {ok, Atom} -> maps:find(Atom, Map);
+                error -> error
+            end;
+        (_, _) ->
+            error
+    end, Bound, Keys),
+    case Found of
+        %% A map this large is data by key, and reading its keys would hold up the REPL.
+        {ok, Map} when is_map(Map), map_size(Map) =< 1000 ->
+            #{names => [atom_to_binary(Key, utf8)
+                        || Key <- maps:keys(Map), is_atom(Key),
+                           Key =/= '__struct__', Key =/= '__exception__']};
+        {ok, Module} when is_atom(Module) ->
+            #{module => atom_to_binary(Module, utf8)};
+        _ ->
+            #{names => []}
+    end.
+
+atom(Name) ->
+    try {ok, binary_to_existing_atom(Name, utf8)}
+    catch error:_ -> error
+    end.
+
+elixir_name(<<"Elixir.", Name/binary>>) -> Name;
+elixir_name(Name) -> Name.
+
+items(Word, Names, Kind) ->
+    [#{label => Name, kind => Kind, detail => <<>>}
+     || Name <- lists:usort(Names), starts(Name, Word), is_word(Name)].
+
+%% One item for each name, with every arity it has. A name with an underscore first is
+%% private by custom, so it shows only once the underscore is typed.
+functions(Word, Functions, Kind) ->
+    Named = lists:foldl(fun({Name, Arity}, Acc) ->
+        Text = atom_to_binary(Name, utf8),
+        case starts(Text, Word) andalso is_word(Text)
+             andalso (Word =/= <<>> orelse binary:first(Text) =/= $_) of
+            true -> maps:update_with(Text, fun(L) -> [Arity | L] end, [Arity], Acc);
+            false -> Acc
+        end
+    end, #{}, Functions),
+    [#{label => Name, kind => Kind,
+       detail => iolist_to_binary(lists:join(<<", ">>,
+           [[$/, integer_to_list(Arity)] || Arity <- lists:usort(Arities)]))}
+     || {Name, Arities} <- lists:sort(maps:to_list(Named))].
+
+%% Whether a name is written as it is, without quotes, and is no operator.
+is_word(Name) ->
+    re:run(Name, <<"^[\\p{L}_][\\p{L}\\p{N}_@]*[?!]?$">>, [unicode, {capture, none}]) =:= match.
+
+module_functions(Word, Name) ->
+    %% The atom of a module that is on disk but not loaded may not exist yet.
+    Module = case atom(Name) of
+        {ok, Atom} ->
+            Atom;
+        error ->
+            case lists:member(Name, module_names()) of
+                true -> binary_to_atom(Name, utf8);
+                false -> undefined
+            end
+    end,
+    case Module =/= undefined andalso code:ensure_loaded(Module) of
+        {module, _} ->
+            case erlang:function_exported(Module, '__info__', 1) of
+                true ->
+                    functions(Word, Module:'__info__'(functions), function) ++
+                    functions(Word, Module:'__info__'(macros), macro);
+                false ->
+                    Own = [{module_info, 0}, {module_info, 1}],
+                    functions(Word, Module:module_info(exports) -- Own, function)
+            end;
+        _ ->
+            []
+    end.
+
+bifs() ->
+    [{Name, Arity} || {Name, Arity} <- erlang:module_info(exports),
+                      erl_internal:bif(Name, Arity)].
+
+erlang_modules(Word, Colon) ->
+    [Item#{label := <<Colon/binary, Name/binary>>}
+     || #{label := Name} = Item <- items(Word, module_names(), module)].
+
+%% The next name of each module under `Base`: `Supervisor` under `Elixir.Task.` for the
+%% module `Task.Supervisor`.
+elixir_modules(Word, Base, Aliases) ->
+    Size = byte_size(Base),
+    Next = [hd(binary:split(Rest, <<".">>))
+            || <<Start:Size/binary, Rest/binary>> <- module_names(), Start =:= Base],
+    items(Word, [Name || Name <- Aliases ++ Next, is_alias(Name)], module).
+
+%% Every module the node has loaded or could load.
+module_names() ->
+    [case Module of
+         _ when is_list(Module) -> unicode:characters_to_binary(Module);
+         _ -> atom_to_binary(Module, utf8)
+     end || {Module, _, _} <- code:all_available()].
+
+starts(Name, Word) ->
+    Size = byte_size(Word),
+    case Name of
+        <<Word:Size/binary, _/binary>> -> true;
+        _ -> false
+    end.
+
+%% Whether `Code` ends inside a string, a quoted atom or a comment, where no name is
+%% completed. `Open` holds the quotes and the braces that are open, the innermost first.
+in_text(_, <<>>, [Quote | _]) when is_binary(Quote) ->
+    true;
+in_text(_, <<>>, _) ->
+    false;
+in_text(Lang, <<$\\, _, Rest/binary>>, Open) ->
+    in_text(Lang, Rest, Open);
+in_text(Lang, Code, [Quote | Outer] = Open) when is_binary(Quote) ->
+    Size = byte_size(Quote),
+    case Code of
+        <<Quote:Size/binary, Rest/binary>> -> in_text(Lang, Rest, Outer);
+        <<"#{", Rest/binary>> when Lang =:= elixir -> in_text(Lang, Rest, [brace | Open]);
+        <<_, Rest/binary>> -> in_text(Lang, Rest, Open)
+    end;
+in_text(Lang, <<C, C, C, Rest/binary>>, Open) when C =:= $"; C =:= $', Lang =:= elixir ->
+    in_text(Lang, Rest, [<<C, C, C>> | Open]);
+in_text(Lang, <<C, Rest/binary>>, Open) when C =:= $"; C =:= $' ->
+    in_text(Lang, Rest, [<<C>> | Open]);
+in_text(elixir, <<$?, C, Rest/binary>>, Open) when C =:= $"; C =:= $'; C =:= $# ->
+    in_text(elixir, Rest, Open);
+in_text(erlang, <<$$, C, Rest/binary>>, Open) when C =:= $"; C =:= $'; C =:= $% ->
+    in_text(erlang, Rest, Open);
+in_text(Lang, <<C, Rest/binary>>, Open)
+  when C =:= $#, Lang =:= elixir; C =:= $%, Lang =:= erlang ->
+    case binary:split(Rest, <<"\n">>) of
+        [_, Next] -> in_text(Lang, Next, Open);
+        [_] -> true
+    end;
+in_text(Lang, <<${, Rest/binary>>, Open) ->
+    in_text(Lang, Rest, [brace | Open]);
+in_text(Lang, <<$}, Rest/binary>>, [brace | Open]) ->
+    in_text(Lang, Rest, Open);
+in_text(Lang, <<_, Rest/binary>>, Open) ->
+    in_text(Lang, Rest, Open).
+
 %% A new version of this module was loaded: the REPL's waiting processes move to it.
 upgraded() ->
     [Pid ! upgrade || Name <- [beamarium_repl, beamarium_tracer],
@@ -1133,6 +1408,9 @@ repl_keep(#{io := Io, worker := Worker, running := Running} = State) ->
             end,
             From ! {Ref, #{output => printed(Io), value => nil, error => Error}},
             beamarium_agent:repl_keep(State#{worker := undefined, running := undefined});
+        {known, From, Ref, Lang, Path} ->
+            From ! {Ref, known(Lang, maps:get(Lang, State), Path)},
+            beamarium_agent:repl_keep(State);
         stop when Running =/= undefined ->
             erlang:exit(Worker, beamarium_stop),
             %% A worker that traps exits needs more.

@@ -17,6 +17,7 @@ mod runtime;
 mod servers_view;
 mod settings_view;
 mod shortcuts;
+mod suggest;
 mod test_runs;
 mod trace_sequence;
 mod trace_view;
@@ -480,6 +481,12 @@ impl Workspace {
                 self.console.update(cx, |c, cx| {
                     c.answer(id, &output, value.as_deref(), error.as_deref(), cx)
                 });
+                return;
+            }
+            CoreUpdate::Runtime(ToShell::Completed {
+                id, size, items, ..
+            }) => {
+                self.console.update(cx, |c, _| c.suggested(id, size, items));
                 return;
             }
             CoreUpdate::Runtime(ToShell::Expanded {

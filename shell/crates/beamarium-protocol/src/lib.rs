@@ -72,6 +72,15 @@ pub enum ToCore {
         lang: Lang,
         code: String,
     },
+    /// Asks which names `code`, the REPL's input up to the cursor, can end in on `node`. The
+    /// reply is `completed`. None of the code runs.
+    Complete {
+        id: u64,
+        project: PathBuf,
+        node: String,
+        lang: Lang,
+        code: String,
+    },
     /// Expands the Elixir macro call at `line` and `column` of `text`, both counted from 1,
     /// on `node`, which has the project's macros loaded. The reply is `expanded`.
     Expand {
@@ -214,6 +223,15 @@ pub enum ToShell {
         node: String,
         output: String,
         value: Option<String>,
+        error: Option<String>,
+    },
+    /// The reply to `complete`. An item's label replaces the last `size` bytes of the code.
+    Completed {
+        id: u64,
+        project: PathBuf,
+        node: String,
+        size: usize,
+        items: Vec<Completion>,
         error: Option<String>,
     },
     /// The reply to `expand`: the macro's `name`, its call expanded `once`, and expanded in
@@ -387,6 +405,25 @@ pub enum BuildState {
         ms: u64,
         diagnostics: Vec<BuildDiagnostic>,
     },
+}
+
+/// A name the REPL's input can end in. `detail` is a function's arities, such as `/1, /2`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Completion {
+    pub label: String,
+    pub kind: CompletionKind,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompletionKind {
+    Variable,
+    Function,
+    Macro,
+    Module,
+    /// A key of a map or a struct.
+    Field,
 }
 
 /// A traced function. `line`, counted from 1, is where it starts in `file`.

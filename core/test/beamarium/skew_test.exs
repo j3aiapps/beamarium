@@ -82,6 +82,11 @@ defmodule Beamarium.SkewTest do
 
     assert {:ok, %{value: "6"}} = Agent.eval(node, :erlang, "lists:sum([1, 2, 3]).")
 
+    assert {:ok, %{size: 3, items: [%{label: "increment", kind: :function, detail: "/0"}]}} =
+             Agent.complete(node, :erlang, "toy_rebar3_counter:inc")
+
+    assert {:ok, %{items: []}} = Agent.complete(node, :elixir, "Enum.ma")
+
     assert {:ok, %{error: "** exception error: badarith" <> _}} =
              Agent.eval(node, :erlang, "1 / 0.")
 
