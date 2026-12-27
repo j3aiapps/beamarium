@@ -1,0 +1,2 @@
+## Marks the core's BEAM, so `pgrep -f beamarium_core` finds it.
+-beamarium_core

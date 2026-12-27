@@ -1,0 +1,1 @@
+{"build":{"diagnostics":[{"column":null,"file":"/work/toy_mix/lib/toy_mix/counter.ex","line":9,"message":"variable \"count\" is unused","severity":"warning"}],"ms":342,"state":"ok"},"project":"/work/toy_mix","saved":{"path":"/work/toy_mix/lib/toy_mix/counter.ex","version":12},"type":"build"}

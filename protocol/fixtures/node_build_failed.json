@@ -1,0 +1,1 @@
+{"project":"/work/toy_mix","state":{"diagnostics":[{"column":22,"file":"/work/toy_mix/lib/toy_mix/counter.ex","line":7,"message":"** (MismatchedDelimiterError) mismatched delimiter found on counter.ex:14:1:","severity":"error"}],"state":"build_failed"},"type":"node"}

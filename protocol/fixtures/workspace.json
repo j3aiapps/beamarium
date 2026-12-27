@@ -1,0 +1,1 @@
+{"id":1,"projects":[{"apps":["/work/toy_umbrella/apps/toy_app"],"kind":"umbrella","path":"/work/toy_umbrella"},{"apps":[],"kind":"rebar3","path":"/work/toy_umbrella"}],"root":"/work/toy_umbrella","type":"workspace"}

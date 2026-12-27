@@ -1,0 +1,38 @@
+[package]
+name = "beamarium-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "beamarium"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1"
+beamarium-protocol.workspace = true
+beamarium-servers.workspace = true
+beamarium-lsp.workspace = true
+beamarium-buffers.workspace = true
+beamarium-diagrams.workspace = true
+beamarium-vim = { path = "../beamarium-vim" }
+gpui.workspace = true
+gpui-platform.workspace = true
+gpui-component = { workspace = true, features = ["tree-sitter-elixir"] }
+notify = "9"
+tree-sitter = "0.26"
+tree-sitter-erlang = "=0.22.0"
+tree-sitter-heex = "=0.8.1"
+serde.workspace = true
+serde_json.workspace = true
+futures = "0.3"
+libc = "0.2"
+objc2 = "0.6"
+raw-window-handle = "0.6"
+
+[dev-dependencies]
+tempfile = "3"

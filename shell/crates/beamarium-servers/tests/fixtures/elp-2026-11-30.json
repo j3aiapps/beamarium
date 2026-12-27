@@ -1,0 +1,174 @@
+{
+  "tag_name": "2026-11-30",
+  "published_at": "2026-11-30T17:54:40Z",
+  "assets": [
+    {
+      "name": "elp-linux-aarch64-unknown-linux-gnu-otp-27.3.tar.gz",
+      "size": 39283437,
+      "digest": "sha256:db251567f81d85b53fcd6811385040cf071ea1693dd9ad0f4f86370e4dd5d01f",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-linux-aarch64-unknown-linux-gnu-otp-27.3.tar.gz"
+    },
+    {
+      "name": "elp-linux-aarch64-unknown-linux-gnu-otp-27.3.vsix",
+      "size": 51317639,
+      "digest": "sha256:8dfdd33b8b6c416e55c4354a642b639d9899d67629e99f6c7f32c403dadef23f",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-linux-aarch64-unknown-linux-gnu-otp-27.3.vsix"
+    },
+    {
+      "name": "elp-linux-aarch64-unknown-linux-gnu-otp-28.5.tar.gz",
+      "size": 39281424,
+      "digest": "sha256:f7dbf333daccc011f88383ca6578456de892b2056222b310c103c3e617e58f26",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-linux-aarch64-unknown-linux-gnu-otp-28.5.tar.gz"
+    },
+    {
+      "name": "elp-linux-aarch64-unknown-linux-gnu-otp-28.5.vsix",
+      "size": 51313743,
+      "digest": "sha256:0a94f92321a8f457ab6f50d0c26c643a83622efce47329d1006d320d402b5837",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-linux-aarch64-unknown-linux-gnu-otp-28.5.vsix"
+    },
+    {
+      "name": "elp-linux-aarch64-unknown-linux-gnu-otp-29.1.tar.gz",
+      "size": 39281967,
+      "digest": "sha256:3623b275ffecc4e8c4a1b17e61a9789a45d3887d14aab3117c45ba578a729faa",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-linux-aarch64-unknown-linux-gnu-otp-29.1.tar.gz"
+    },
+    {
+      "name": "elp-linux-aarch64-unknown-linux-gnu-otp-29.1.vsix",
+      "size": 51312256,
+      "digest": "sha256:25a08d494d315990602e0c19f2507468cebcff0f4f28ad389d128b200cf85d39",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-linux-aarch64-unknown-linux-gnu-otp-29.1.vsix"
+    },
+    {
+      "name": "elp-linux-x86_64-unknown-linux-gnu-otp-27.3.tar.gz",
+      "size": 41989166,
+      "digest": "sha256:10b9d523e49033f7ac8e4c4a66c9d1043679175544900b75a9957ddd8324d3c6",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-linux-x86_64-unknown-linux-gnu-otp-27.3.tar.gz"
+    },
+    {
+      "name": "elp-linux-x86_64-unknown-linux-gnu-otp-27.3.vsix",
+      "size": 53892275,
+      "digest": "sha256:cc953456385a5d4a129139c88e4de93b4fefa50a9366b5004d05f8b682425db8",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-linux-x86_64-unknown-linux-gnu-otp-27.3.vsix"
+    },
+    {
+      "name": "elp-linux-x86_64-unknown-linux-gnu-otp-28.5.tar.gz",
+      "size": 41986887,
+      "digest": "sha256:5c8cd6f55bab1163b9642afc8cd4d46cab663bacae1e9ad701293633ffcc21f3",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-linux-x86_64-unknown-linux-gnu-otp-28.5.tar.gz"
+    },
+    {
+      "name": "elp-linux-x86_64-unknown-linux-gnu-otp-28.5.vsix",
+      "size": 53888085,
+      "digest": "sha256:6cab44809fe3210bb60fcb7d415dbdd272b23381c15f5051c5824dcc6e400b53",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-linux-x86_64-unknown-linux-gnu-otp-28.5.vsix"
+    },
+    {
+      "name": "elp-linux-x86_64-unknown-linux-gnu-otp-29.1.tar.gz",
+      "size": 41989526,
+      "digest": "sha256:f3acf1a9992d086af6ba5d07713b96d78f3385a3029d9ffbfc98dca1fc354f83",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-linux-x86_64-unknown-linux-gnu-otp-29.1.tar.gz"
+    },
+    {
+      "name": "elp-linux-x86_64-unknown-linux-gnu-otp-29.1.vsix",
+      "size": 53896856,
+      "digest": "sha256:813657d4667d32099f9ae1359db565b0870493a76c17ee3aa88f328ef1a05e68",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-linux-x86_64-unknown-linux-gnu-otp-29.1.vsix"
+    },
+    {
+      "name": "elp-macos-aarch64-apple-darwin-otp-27.3.tar.gz",
+      "size": 17934346,
+      "digest": "sha256:b11d35eb67fbfde1e9ee8e99ed403b27aeb215517142b5faf47fcf88511e8b1d",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-macos-aarch64-apple-darwin-otp-27.3.tar.gz"
+    },
+    {
+      "name": "elp-macos-aarch64-apple-darwin-otp-27.3.vsix",
+      "size": 29343941,
+      "digest": "sha256:63f100baa41e66b434a5a555b4fc5481da9ac7d377ae3a84dce86aab2a72380a",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-macos-aarch64-apple-darwin-otp-27.3.vsix"
+    },
+    {
+      "name": "elp-macos-aarch64-apple-darwin-otp-28.5.tar.gz",
+      "size": 17932553,
+      "digest": "sha256:7e5793dfabcb46a9de51a9c8530d9ad7ad286f9bb4da6c33b75b241a6b822791",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-macos-aarch64-apple-darwin-otp-28.5.tar.gz"
+    },
+    {
+      "name": "elp-macos-aarch64-apple-darwin-otp-28.5.vsix",
+      "size": 29335207,
+      "digest": "sha256:dae9e9c55ad7e09bfbf56922bc96f81fcbae755a2ffa67c1fd3e7f6db0ba1a65",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-macos-aarch64-apple-darwin-otp-28.5.vsix"
+    },
+    {
+      "name": "elp-macos-aarch64-apple-darwin-otp-29.1.tar.gz",
+      "size": 17936914,
+      "digest": "sha256:7268e6b270326bbd62d219ad7c0e513fccec485e4e8a032316615a3dd779cdd4",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-macos-aarch64-apple-darwin-otp-29.1.tar.gz"
+    },
+    {
+      "name": "elp-macos-aarch64-apple-darwin-otp-29.1.vsix",
+      "size": 29351342,
+      "digest": "sha256:2ea7f292d8f301317f22f9f36f59113a34b44cbcfb929908a5934f58a080d8e4",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-macos-aarch64-apple-darwin-otp-29.1.vsix"
+    },
+    {
+      "name": "elp-macos-x86_64-apple-darwin-otp-27.3.tar.gz",
+      "size": 18752240,
+      "digest": "sha256:33503e951d488eb38d3bd7a8e488e7272be6c1b9a34ebde9aad410238fe73971",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-macos-x86_64-apple-darwin-otp-27.3.tar.gz"
+    },
+    {
+      "name": "elp-macos-x86_64-apple-darwin-otp-27.3.vsix",
+      "size": 30211969,
+      "digest": "sha256:c9e718d3800523dae95351c83ea5b2dbf5415b5cde304c460d206f14f58f8188",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-macos-x86_64-apple-darwin-otp-27.3.vsix"
+    },
+    {
+      "name": "elp-macos-x86_64-apple-darwin-otp-29.1.tar.gz",
+      "size": 18751104,
+      "digest": "sha256:71af32c8c27b451b54a60590816faeef72c3140ebdc7415c10ab43ca45b4eeac",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-macos-x86_64-apple-darwin-otp-29.1.tar.gz"
+    },
+    {
+      "name": "elp-macos-x86_64-apple-darwin-otp-29.1.vsix",
+      "size": 30210065,
+      "digest": "sha256:d40dfcc4cfcc09201f73c6bbd0d6943816cd04de710cb0d66d25c8a7d53154f7",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-macos-x86_64-apple-darwin-otp-29.1.vsix"
+    },
+    {
+      "name": "elp-windows-x86_64-pc-windows-msvc-otp-27.3.tar.gz",
+      "size": 18211401,
+      "digest": "sha256:f1b3cbaf13046cadf122434133d60f5728b6d132e0d2b6c96f68b396ad2c1f09",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-windows-x86_64-pc-windows-msvc-otp-27.3.tar.gz"
+    },
+    {
+      "name": "elp-windows-x86_64-pc-windows-msvc-otp-27.3.vsix",
+      "size": 29892956,
+      "digest": "sha256:5a24b475544e8fa1d72abff914ef8d22a413f77417889e829861d1c520215ebc",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-windows-x86_64-pc-windows-msvc-otp-27.3.vsix"
+    },
+    {
+      "name": "elp-windows-x86_64-pc-windows-msvc-otp-28.5.tar.gz",
+      "size": 18212262,
+      "digest": "sha256:99942645f579c333f9281781922522061c77f86b5aad7ac588bcaf4f870ce77b",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-windows-x86_64-pc-windows-msvc-otp-28.5.tar.gz"
+    },
+    {
+      "name": "elp-windows-x86_64-pc-windows-msvc-otp-28.5.vsix",
+      "size": 29892647,
+      "digest": "sha256:5904cf7d3312598edcac0c896e8ec223ae45f7f8e97745ae2d748ee94a9a6670",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-windows-x86_64-pc-windows-msvc-otp-28.5.vsix"
+    },
+    {
+      "name": "elp-windows-x86_64-pc-windows-msvc-otp-29.1.tar.gz",
+      "size": 18209741,
+      "digest": "sha256:ae06870496f0771347d496add16744a803653ba42363dc96ed6798465c3711f4",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-windows-x86_64-pc-windows-msvc-otp-29.1.tar.gz"
+    },
+    {
+      "name": "elp-windows-x86_64-pc-windows-msvc-otp-29.1.vsix",
+      "size": 29891581,
+      "digest": "sha256:ea777e2098f4b6a837a62cb28e661ddef0d92a5ee3233f2f6834697fd3391d7e",
+      "browser_download_url": "https://github.com/WhatsApp/erlang-language-platform/releases/download/2026-11-30/elp-windows-x86_64-pc-windows-msvc-otp-29.1.vsix"
+    }
+  ]
+}

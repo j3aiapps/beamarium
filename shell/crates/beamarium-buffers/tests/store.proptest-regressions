@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8b5b256d3d4cc25a53c5f4b791a01fdf851648045912a22fc40708747fdd4a97 # shrinks to initial = "x\n", ops = [Type { at: 0, delete: 0, text: "a" }, DiskWrite(""), Type { at: 1364889818667844588, delete: 1, text: "" }, Type { at: 8875877443785463458, delete: 1, text: "😀" }, Type { at: 161585499412173030, delete: 2, text: "" }, Resolve { take: true }]

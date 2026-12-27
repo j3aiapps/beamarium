@@ -1,0 +1,12 @@
+[package]
+name = "beamarium-diagrams"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+beamarium-protocol.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+serde_json.workspace = true

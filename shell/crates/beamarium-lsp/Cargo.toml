@@ -1,0 +1,37 @@
+[package]
+name = "beamarium-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[dependencies]
+beamarium-protocol.workspace = true
+beamarium-servers.workspace = true
+futures-channel = "0.3"
+libc = "0.2"
+lsp-types = "=0.97.0"
+ropey = { version = "=2.0.0-beta.1", default-features = false, features = ["metric_lines_lf", "metric_lines_lf_cr", "metric_utf16"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "fake_lsp"
+path = "tests/fake_lsp.rs"
+test = false
+
+[[test]]
+name = "client"
+path = "tests/client.rs"
+
+[[test]]
+name = "requests"
+path = "tests/requests.rs"
+
+[[test]]
+name = "wire"
+path = "tests/wire.rs"
+
+[dev-dependencies]
+futures = "0.3"

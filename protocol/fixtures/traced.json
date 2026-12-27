@@ -1,0 +1,1 @@
+{"error":null,"id":15,"node":"beamarium_toy_mix_k3x9@localhost","points":[{"arity":3,"file":"/work/toy_mix/lib/toy_mix/counter.ex","function":"handle_call","line":12,"module":"ToyMix.Counter"}],"project":"/work/toy_mix","type":"traced"}

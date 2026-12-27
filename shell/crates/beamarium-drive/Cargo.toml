@@ -1,0 +1,21 @@
+[package]
+name = "beamarium-drive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+beamarium-servers.workspace = true
+libc = "0.2"
+serde_json.workspace = true
+tiny_http = "0.12"
+ureq = "3"
+
+[[bin]]
+name = "beamarium-drive"
+path = "src/main.rs"
+
+[[bin]]
+name = "perf_boot"
+path = "src/bin/perf_boot.rs"

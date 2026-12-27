@@ -1,0 +1,1 @@
+{"error":null,"id":6,"node":"beamarium_toy_mix_k3x9@localhost","project":"/work/toy_mix","rows":[{"current":"gen_server:loop/7","mailbox":0,"memory":2840,"name":"ToyMix.Counter","pid":"<0.215.0>","reductions":61}],"sort":"mailbox","total":10042,"type":"proc_list"}

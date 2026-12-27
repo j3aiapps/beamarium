@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for Expert in tests. Answers --version the way the real binary does, with the
+# version its install directory names.
+d=$(basename "$(dirname "$0")")
+echo "${d%.partial}"
+exit 0
