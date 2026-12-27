@@ -388,20 +388,17 @@ impl Palette {
             .map(|ix| {
                 let row = &self.rows[ix];
                 let selected = ix == self.selected;
-                let detail = div()
-                    .flex_shrink_0()
-                    .max_w(gpui::relative(0.6))
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .when(keys && !row.detail.is_empty(), |d| {
-                        d.px_1p5()
-                            .rounded_sm()
-                            .bg(theme.secondary)
-                            .text_color(theme.secondary_foreground)
-                            .font_family(theme.mono_font_family.clone())
-                    })
-                    .child(row.detail.clone());
+                let detail = if keys {
+                    shortcuts::keycaps(&row.detail, &theme)
+                } else {
+                    div()
+                        .flex_shrink_0()
+                        .max_w(gpui::relative(0.6))
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(row.detail.clone())
+                };
                 div()
                     .id(("palette-row", ix))
                     .h(px(ROW_HEIGHT))

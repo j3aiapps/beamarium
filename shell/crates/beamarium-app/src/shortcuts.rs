@@ -3,7 +3,7 @@
 //! it shows what a key press really does.
 
 use gpui::{
-    Action, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    Action, App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, KeyBinding, Menu, MenuItem, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div,
     px,
@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{self, Input, InputEvent, InputState};
 use gpui_component::kbd::Kbd;
-use gpui_component::{ActiveTheme as _, Sizable as _};
+use gpui_component::{ActiveTheme as _, Sizable as _, Theme};
 
 use crate::Workspace;
 use crate::appearance::Prefs;
@@ -425,6 +425,49 @@ fn key_text(action: &dyn Action, cx: &App) -> Option<String> {
     )
 }
 
+/// Splits a key such as `⇧⌘P` into the keys to press: each modifier, then the rest.
+fn caps(keys: &str) -> Vec<SharedString> {
+    let rest = keys.trim_start_matches(['⌃', '⌥', '⇧', '⌘']);
+    let mut caps: Vec<SharedString> = keys[..keys.len() - rest.len()]
+        .chars()
+        .map(|c| c.to_string().into())
+        .collect();
+    if !rest.is_empty() {
+        caps.push(rest.to_string().into());
+    }
+    caps
+}
+
+/// Draws a key as one keycap for each key to press. The interface font draws them, since an
+/// editor font squeezes symbols such as ⌘ and ⏎ into the width of a letter.
+pub fn keycaps(keys: &str, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .gap_1()
+        .children(caps(keys).into_iter().map(|cap| keycap(cap, theme)))
+}
+
+fn keycap(text: SharedString, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .h(px(22.))
+        .min_w(px(22.))
+        .px_1p5()
+        .rounded_sm()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.secondary)
+        .text_color(theme.secondary_foreground)
+        .font_family(theme.font_family.clone())
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .child(text)
+}
+
 /// A command as the palette lists it.
 pub struct PaletteCommand {
     /// The heading and the name, such as `File: Close Tab`.
@@ -454,6 +497,7 @@ struct Row {
     category: SharedString,
     label: SharedString,
     keys: SharedString,
+    vim: bool,
 }
 
 /// Every row the screen can show: the commands, then vim's keys while vim is on.
@@ -465,6 +509,7 @@ fn rows(cx: &App) -> Vec<Row> {
                 category: c.category.into(),
                 label: c.label.into(),
                 keys: key_text(&*(c.action)(), cx)?.into(),
+                vim: false,
             })
         })
         .collect();
@@ -473,6 +518,7 @@ fn rows(cx: &App) -> Vec<Row> {
             category: r.group.into(),
             label: r.label.into(),
             keys: r.keys.into(),
+            vim: true,
         }));
     }
     rows
@@ -526,6 +572,12 @@ impl Render for ShortcutsList {
         let mut list = div().flex().flex_col().gap_0p5();
         let mut heading: Option<SharedString> = None;
         for row in &shown {
+            // Vim tells `I` from `l`, which look alike in the interface font.
+            let keys = if row.vim {
+                keycap(row.keys.clone(), &theme).font_family(theme.mono_font_family.clone())
+            } else {
+                keycaps(&row.keys, &theme)
+            };
             if heading.as_ref() != Some(&row.category) {
                 heading = Some(row.category.clone());
                 list = list.child(
@@ -546,16 +598,7 @@ impl Render for ShortcutsList {
                     .py_0p5()
                     .text_sm()
                     .child(div().flex_1().min_w_0().child(row.label.clone()))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .px_1p5()
-                            .rounded_sm()
-                            .bg(theme.secondary)
-                            .text_color(theme.secondary_foreground)
-                            .font_family(theme.mono_font_family.clone())
-                            .child(row.keys.clone()),
-                    ),
+                    .child(keys),
             );
         }
         let empty = shown.is_empty().then(|| {
@@ -731,11 +774,20 @@ mod tests {
     }
 
     #[test]
+    fn each_key_to_press_has_its_own_cap() {
+        assert_eq!(caps("⇧⌘⏎"), ["⇧", "⌘", "⏎"]);
+        assert_eq!(caps("⌘Page Down"), ["⌘", "Page Down"]);
+        assert_eq!(caps("F9"), ["F9"]);
+        assert!(caps("").is_empty());
+    }
+
+    #[test]
     fn the_filter_matches_every_word_in_any_column() {
         let row = Row {
             category: "Vim: motions".into(),
             label: "Word forward".into(),
             keys: "w b e ge".into(),
+            vim: true,
         };
         assert!(matches(&row, &["vim".into(), "forward".into()]));
         assert!(matches(&row, &["ge".into()]));
