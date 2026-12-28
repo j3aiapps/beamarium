@@ -367,7 +367,7 @@ impl DiagramView {
         })
     }
 
-    fn ensure_layout(&mut self) {
+    fn ensure_layout(&mut self, window: &Window) {
         let graph = self.feed.graph();
         if self
             .placed
@@ -377,7 +377,9 @@ impl DiagramView {
             return;
         }
         let started = Instant::now();
-        let (ids, placement) = place(&self.feed, self.dir, self.mode);
+        let (ids, placement) = place(&self.feed, self.dir, self.mode, &|label| {
+            name_width(label, window)
+        });
         self.perf.layout_ms = Some(started.elapsed().as_secs_f64() * 1000.);
         self.placed = Some(Placed {
             structure: graph.structure(),
@@ -524,20 +526,70 @@ fn stats(values: impl Iterator<Item = f64>) -> serde_json::Value {
     json!({ "count": v.len(), "p50": pct(0.5), "p95": pct(0.95), "max": pct(1.0) })
 }
 
-pub fn card_size(info: &VertexInfo, mode: Mode) -> Size {
+const NAME_SIZE: f32 = 12.;
+const PAD_X: f32 = 8.;
+
+/// The widest a card gets, so that one long name cannot spread a whole diagram. A ring of
+/// processes grows with its widest card in every direction, so there it is less.
+fn widest(info: &VertexInfo) -> f32 {
+    match info {
+        VertexInfo::Process { .. } => 240.,
+        _ => 360.,
+    }
+}
+
+/// Below this zoom a name is hard to read, so its card shows it on hover.
+const READABLE: f32 = 0.8;
+
+/// How wide a card must be, at full size, for `label` as its name. Small text is drawn
+/// relatively wider, so the smallest readable size counts too.
+fn name_width(label: &str, window: &Window) -> f32 {
+    let mut style = window.text_style();
+    style.font_weight = FontWeight::SEMIBOLD;
+    let text = SharedString::from(label.replace(['\n', '\r'], " "));
+    let run = style.to_run(text.len());
+    let at = |zoom: f32| {
+        let size = px(NAME_SIZE * zoom);
+        let line =
+            window
+                .text_system()
+                .shape_line(text.clone(), size, std::slice::from_ref(&run), None);
+        f32::from(line.width) / zoom
+    };
+    at(1.).max(at(READABLE))
+}
+
+/// A card is as wide as its name needs, within limits. `name` is that name's width.
+fn card_size(info: &VertexInfo, mode: Mode, name: f32) -> Size {
     if mode == Mode::Miniature {
         return Size { w: 150., h: 40. };
     }
-    match info {
+    let least = match info {
         VertexInfo::Node { .. } => Size { w: 230., h: 70. },
         VertexInfo::Supervisor { .. } | VertexInfo::Worker { .. } => Size { w: 200., h: 56. },
         VertexInfo::Group { .. } => Size { w: 200., h: 30. },
         VertexInfo::Process { .. } => Size { w: 190., h: 56. },
+    };
+    // The border does not shrink with the zoom.
+    let needed = (name + 2. * PAD_X + 4.).ceil();
+    Size {
+        w: needed.clamp(least.w, widest(info)),
+        h: least.h,
     }
 }
 
+/// Whether a card may not show its whole name in a size that can be read.
+fn name_on_hover(info: &VertexInfo, width: f32, mode: Mode, zoom: f32) -> bool {
+    mode == Mode::Miniature || width >= widest(info) || zoom < READABLE
+}
+
 /// Lays out the feed's graph for its view. Returns the vertex ids in card order.
-fn place(feed: &Feed, dir: Dir, mode: Mode) -> (Vec<String>, Placement) {
+fn place(
+    feed: &Feed,
+    dir: Dir,
+    mode: Mode,
+    name_width: &dyn Fn(&str) -> f32,
+) -> (Vec<String>, Placement) {
     let graph = feed.graph();
     let mut vertices: Vec<&Vertex> = graph.vertices().collect();
     if let View::Cluster = feed.view() {
@@ -560,7 +612,10 @@ fn place(feed: &Feed, dir: Dir, mode: Mode) -> (Vec<String>, Placement) {
         .enumerate()
         .map(|(i, v)| (v.id.as_str(), i))
         .collect();
-    let sizes: Vec<Size> = vertices.iter().map(|v| card_size(&v.info, mode)).collect();
+    let sizes: Vec<Size> = vertices
+        .iter()
+        .map(|v| card_size(&v.info, mode, name_width(&v.label)))
+        .collect();
     let ids = vertices.iter().map(|v| v.id.clone()).collect();
     let pairs = |kinds: &[EdgeKind]| -> Vec<(usize, usize, EdgeKind)> {
         graph
@@ -896,7 +951,7 @@ impl Render for DiagramView {
         let pal = cx.try_global::<Palette>().copied().unwrap_or_default();
         let render_start = Instant::now();
         self.perf.render_start = Some(render_start);
-        self.ensure_layout();
+        self.ensure_layout(window);
         self.step_bench(window);
         let now = Instant::now();
         self.flashes.retain(|_, until| *until > now);
@@ -1117,11 +1172,11 @@ impl Render for DiagramView {
                 .top(px(top))
                 .w(px(rect.w * z))
                 .h(px(rect.h * z))
-                .px(px(8. * z))
+                .px(px(PAD_X * z))
                 .py(px(4. * z))
                 .rounded(px(6. * z))
                 .border(px(if center { 2. } else { 1. }))
-                .text_size(px(12. * z))
+                .text_size(px(NAME_SIZE * z))
                 .line_height(px(15. * z))
                 .overflow_hidden()
                 .border_color(match warning(&v.info) {
@@ -1136,6 +1191,10 @@ impl Render for DiagramView {
                 } else {
                     pal.card
                 });
+            if name_on_hover(&v.info, rect.w, self.mode, z) {
+                let name = SharedString::from(v.label.clone());
+                card = card.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx));
+            }
             if absent(v) {
                 card = card.opacity(ABSENT_OPACITY);
             }
@@ -1340,6 +1399,21 @@ mod tests {
         let process = |mailbox| VertexInfo::Process { mailbox, hidden: 0 };
         assert_eq!(warning(&process(Some(1000))), red);
         assert_eq!(warning(&process(None)), None);
+    }
+
+    #[test]
+    fn a_card_widens_for_its_name_and_shows_on_hover_what_does_not_fit() {
+        let worker = VertexInfo::Worker { mailbox: 0 };
+        let width = |name| card_size(&worker, Mode::Full, name).w;
+        assert_eq!(width(40.), 200.);
+        assert!(width(250.) >= 250. + 2. * PAD_X);
+        let hover = |width, mode, zoom| name_on_hover(&worker, width, mode, zoom);
+        assert!(!hover(width(250.), Mode::Full, 1.));
+        assert_eq!(width(900.), widest(&worker));
+        assert!(hover(width(900.), Mode::Full, 1.));
+        assert!(hover(width(40.), Mode::Full, 0.4));
+        let small = card_size(&worker, Mode::Miniature, 900.).w;
+        assert!(hover(small, Mode::Miniature, 1.));
     }
 
     #[test]

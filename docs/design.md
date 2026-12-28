@@ -319,6 +319,8 @@ A supervisor's strategy is shown only when the agent can read it, because OTP ex
 
 **Process neighborhood.** The selected process sits in the center. Links are solid lines, monitors are dashed arrows from monitor to monitored, and depth defaults to 1, with 2 as an option. Clicking a neighbor recenters on it.
 
+A card is as wide as its name, up to 360 pixels at full size, or 240 in a neighborhood, where one wide card pushes the whole ring out. A name that is still cut, or too small to read at the current zoom, shows in full on hover.
+
 GPUI's `canvas` element with `PathBuilder::stroke` and `paint_path` draws the lines and arrows. Cards are ordinary GPUI elements placed at the positions the layout computed, so text, hover, and clicks work as they do everywhere else. Panning 507 vertices measured a frame CPU p95 of 7.6 ms, and 2.9 to 3.9 ms of that went to connectors that were off screen. So the views draw only cards and edges that intersect the visible area.
 
 ## Screen layout
