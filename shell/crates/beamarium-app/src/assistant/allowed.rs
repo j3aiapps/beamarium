@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use super::chat::Call;
-use super::claude::NODE_TOOL;
+use super::session::NODE_TOOL;
 
 /// One kind of call. It is kept as its words, which are also what the user reads.
 pub type Rule = String;
@@ -84,6 +84,15 @@ pub fn rule(call: &Call, root: &Path) -> Option<Rule> {
     match call.name.as_str() {
         "Edit" | "Write" => inside(Path::new(text("file_path")?), root)
             .then(|| "Change this project's files".into()),
+        // A deletion asks each time.
+        "Patch" => {
+            let ours = !call.files().is_empty()
+                && call.files().iter().all(|file| inside(file, root))
+                && call
+                    .changes()
+                    .all(|change| change["kind"]["type"] != "delete");
+            ours.then(|| "Change this project's files".into())
+        }
         "Read" => Some(format!("Read {}", text("file_path")?)),
         "Bash" => {
             // Such as running in the background: more than the command says.
@@ -242,6 +251,21 @@ mod tests {
             assert!(!covered(root.join(refused)), "{refused}");
         }
         assert!(!covered(out.join("a")));
+
+        let patch =
+            |changes: Value| rule(&call("Patch", json!({"changes": changes})), &root).is_some();
+        let (a, b) = (root.join("lib/a.ex"), root.join("lib/b.ex"));
+        let update = |to: Value| json!({"type": "update", "move_path": to});
+        assert!(patch(json!([{"path": a, "kind": update(json!(b))}])));
+        assert!(!patch(
+            json!([{"path": a, "kind": update(json!(out.join("b")))}])
+        ));
+        assert!(!patch(json!([{"path": a, "kind": {"type": "delete"}}])));
+        assert!(!patch(json!([
+            {"path": a, "kind": update(Value::Null)},
+            {"path": root.join(".git/config"), "kind": update(Value::Null)},
+        ])));
+        assert!(!patch(json!([])));
     }
 
     #[test]

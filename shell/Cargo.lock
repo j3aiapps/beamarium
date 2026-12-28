@@ -485,6 +485,7 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
+ "shlex",
  "tempfile",
  "tree-sitter",
  "tree-sitter-erlang",

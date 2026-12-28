@@ -3,7 +3,7 @@
 //! file and the window always agree.
 
 use beamarium_app::preferences::{
-    EDITOR_FONT_SIZES, Preferences, ThemeMode, UI_FONT_SIZES, platform_family,
+    EDITOR_FONT_SIZES, Engine, Preferences, ThemeMode, UI_FONT_SIZES, platform_family,
 };
 use gpui::{
     AnyElement, App, Context, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
@@ -18,6 +18,7 @@ use serde_json::json;
 
 use crate::Workspace;
 use crate::appearance::Prefs;
+use crate::assistant::{Account, install_page, installed};
 
 /// Editor fonts offered first when installed, ZParen's list. Fonts with ligatures come
 /// with their Nerd Font builds, which install under other family names. Any installed
@@ -105,15 +106,17 @@ pub enum SettingsPage {
     Editor,
     Vim,
     Servers,
+    Assistant,
     Shortcuts,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::General,
         Self::Editor,
         Self::Vim,
         Self::Servers,
+        Self::Assistant,
         Self::Shortcuts,
     ];
 
@@ -123,6 +126,7 @@ impl SettingsPage {
             Self::Editor => "Editor",
             Self::Vim => "Vim",
             Self::Servers => "Language Servers",
+            Self::Assistant => "Assistant",
             Self::Shortcuts => "Keyboard Shortcuts",
         }
     }
@@ -133,6 +137,7 @@ impl SettingsPage {
             Self::Editor => "editor",
             Self::Vim => "vim",
             Self::Servers => "servers",
+            Self::Assistant => "assistant",
             Self::Shortcuts => "shortcuts",
         }
     }
@@ -144,6 +149,7 @@ impl SettingsPage {
             Self::Editor => "settings_page_editor",
             Self::Vim => "settings_page_vim",
             Self::Servers => "settings_page_servers",
+            Self::Assistant => "settings_page_assistant",
             Self::Shortcuts => "settings_page_shortcuts",
         }
     }
@@ -198,6 +204,7 @@ pub fn dialog(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
         SettingsPage::Editor => editor_rows(ws, cx),
         SettingsPage::Vim => vim_rows(ws, cx),
         SettingsPage::Servers => crate::servers_view::server_rows(ws, cx),
+        SettingsPage::Assistant => assistant_rows(ws, cx),
         SettingsPage::Shortcuts => Vec::new(),
     };
     let warnings = warnings(ws, cx);
@@ -519,6 +526,95 @@ fn vim_rows(ws: &Workspace, cx: &mut Context<Workspace>) -> Vec<Div> {
             cx,
         ),
     ]
+}
+
+fn assistant_rows(ws: &Workspace, cx: &mut Context<Workspace>) -> Vec<Div> {
+    let chosen = Prefs::get(cx).assistant.engine;
+    let choice = |id: &'static str, engine: Engine| {
+        Button::new(id)
+            .label(engine.name())
+            .xsmall()
+            .outline()
+            .selected(chosen == engine)
+            .on_click(move |_, _, cx| set("assistant.engine", json!(engine), cx))
+    };
+    let engines = div()
+        .flex()
+        .gap_1()
+        .child(choice("engine-claude", Engine::Claude))
+        .child(choice("engine-codex", Engine::Codex));
+    let install = |id: &'static str, engine: Engine| {
+        Button::new(id)
+            .label("How to install it")
+            .xsmall()
+            .outline()
+            .on_click(move |_, _, cx| cx.open_url(install_page(engine)))
+    };
+    let mut rows = vec![ws.region("settings_engine").child(row(
+        "Runs on",
+        Some("The program and the subscription behind the assistant. A chat keeps the one it began with."),
+        engines,
+        cx,
+    ))];
+    rows.push(match (chosen, installed(chosen)) {
+        (engine, false) => row(
+            engine.name(),
+            Some("It is not on this Mac yet."),
+            install("engine-install", engine),
+            cx,
+        ),
+        (Engine::Claude, true) => row(
+            "Claude account",
+            Some("Uses the account that Claude Code is signed in to. To change it, run claude in a terminal."),
+            div(),
+            cx,
+        ),
+        (Engine::Codex, true) => {
+            let assistant = ws.assistant.clone();
+            if assistant.read(cx).account() == Account::Unknown {
+                assistant.update(cx, |a, cx| a.check_account(cx));
+            }
+            let button = |id: &'static str, label: &'static str| {
+                Button::new(id).label(label).xsmall().outline()
+            };
+            let (about, control) = match assistant.read(cx).account() {
+                Account::Unknown | Account::Checking => ("Checking the sign-in…", None),
+                Account::In => (
+                    "Signed in.",
+                    Some(button("codex-out", "Sign out").on_click(move |_, _, cx| {
+                        assistant.update(cx, |a, cx| a.sign_out(cx))
+                    })),
+                ),
+                Account::Waiting => (
+                    "Sign in on the page that opened in your browser.",
+                    Some(button("codex-cancel", "Cancel").on_click(move |_, _, cx| {
+                        assistant.update(cx, |a, cx| a.cancel_sign_in(cx))
+                    })),
+                ),
+                account => (
+                    match account {
+                        Account::NotFinished => "The sign-in did not finish. Try again.",
+                        _ => {
+                            "Uses your ChatGPT subscription. Beamarium has a sign-in of its own, so \
+                             your other Codex settings stay out of it."
+                        }
+                    },
+                    Some(
+                        button("codex-in", "Sign in with ChatGPT").on_click(move |_, _, cx| {
+                            assistant.update(cx, |a, cx| a.sign_in(cx))
+                        }),
+                    ),
+                ),
+            };
+            ws.region("settings_codex_account").child(row(
+                "ChatGPT account",
+                Some(about),
+                div().children(control),
+                cx,
+            ))
+        }
+    });
+    rows
 }
 
 /// "Open settings.json" for the keys the view does not show and for user themes.

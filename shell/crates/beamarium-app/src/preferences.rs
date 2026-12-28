@@ -9,7 +9,8 @@
 //!   "editor": { "font_family": "Menlo", "font_size": 13, "tab_size": 2,
 //!               "insert_spaces": true,
 //!               "soft_wrap": false, "line_numbers": true, "show_whitespace": false },
-//!   "vim":    { "enabled": false, "system_clipboard": true }
+//!   "vim":    { "enabled": false, "system_clipboard": true },
+//!   "assistant": { "engine": "claude" }
 //! }
 //! ```
 //!
@@ -64,12 +65,36 @@ pub struct VimPrefs {
     pub system_clipboard: bool,
 }
 
+/// The program that runs the assistant.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    #[default]
+    Claude,
+    Codex,
+}
+
+impl Engine {
+    pub fn name(self) -> &'static str {
+        match self {
+            Engine::Claude => "Claude Code",
+            Engine::Codex => "Codex",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssistantPrefs {
+    pub engine: Engine,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Preferences {
     pub theme: ThemePrefs,
     pub ui: UiPrefs,
     pub editor: EditorPrefs,
     pub vim: VimPrefs,
+    pub assistant: AssistantPrefs,
 }
 
 pub const DEFAULT_LIGHT_THEME: &str = "Default Light";
@@ -104,6 +129,9 @@ impl Default for Preferences {
             vim: VimPrefs {
                 enabled: false,
                 system_clipboard: true,
+            },
+            assistant: AssistantPrefs {
+                engine: Engine::Claude,
             },
         }
     }
@@ -161,6 +189,9 @@ impl Preferences {
                 enabled: r.get("vim", "enabled", d.vim.enabled),
                 system_clipboard: r.get("vim", "system_clipboard", d.vim.system_clipboard),
             },
+            assistant: AssistantPrefs {
+                engine: r.get("assistant", "engine", d.assistant.engine),
+            },
         };
         Loaded {
             prefs,
@@ -195,6 +226,10 @@ impl Preferences {
             (
                 "vim".into(),
                 json!({ "enabled": self.vim.enabled, "system_clipboard": self.vim.system_clipboard }),
+            ),
+            (
+                "assistant".into(),
+                json!({ "engine": self.assistant.engine }),
             ),
         ]
     }
@@ -367,6 +402,7 @@ mod tests {
         p.editor.font_size = 15.5;
         p.editor.soft_wrap = true;
         p.vim.enabled = true;
+        p.assistant.engine = Engine::Codex;
         let root = Value::Object(p.sections().into_iter().collect());
         let loaded = Preferences::parse(&root);
         assert_eq!(loaded.prefs, p);

@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::claude::{Event, NODE_TOOL};
+use beamarium_app::preferences::Engine;
+
+use super::session::{Event, NODE_TOOL};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum State {
@@ -45,6 +47,7 @@ pub enum Mark {
 
 #[derive(Debug, Default)]
 pub struct Chat {
+    pub engine: Engine,
     pub items: Vec<Item>,
     /// The text being written.
     pub live: String,
@@ -56,6 +59,8 @@ pub struct Chat {
 
 const SIGN_IN: &str = "Claude Code is not signed in. Open a terminal, run `claude`, and sign \
 in there. Then ask again.";
+const SIGN_IN_CODEX: &str = "Codex is not signed in. Open Settings, choose Assistant, and sign \
+in with ChatGPT. Then ask again.";
 
 impl Chat {
     pub fn said(&mut self, text: &str) {
@@ -67,8 +72,8 @@ impl Chat {
         self.items.push(Item::Note(text.into()));
     }
 
-    /// Takes in one event. Returns the file it changed, if it did.
-    pub fn apply(&mut self, event: Event) -> Option<PathBuf> {
+    /// Takes in one event. Returns the files it changed.
+    pub fn apply(&mut self, event: Event) -> Vec<PathBuf> {
         match event {
             Event::Delta(text) => self.live.push_str(&text),
             Event::Text(text) => {
@@ -101,11 +106,15 @@ impl Chat {
                 }
             }
             Event::ToolDone { id, error } => {
-                let call = self.call(&id)?;
+                let Some(call) = self.call(&id) else {
+                    return Vec::new();
+                };
                 if call.state != State::Denied {
                     call.state = error.map_or(State::Done, State::Failed);
                 }
-                return (call.state == State::Done).then(|| call.file()).flatten();
+                if call.state == State::Done {
+                    return call.files();
+                }
             }
             Event::Done { error } => {
                 self.settle();
@@ -129,6 +138,14 @@ impl Chat {
                 }
                 (self.busy, self.stopping) = (false, false);
             }
+            Event::SignedOut => {
+                self.settle();
+                self.note(match self.engine {
+                    Engine::Claude => SIGN_IN,
+                    Engine::Codex => SIGN_IN_CODEX,
+                });
+                (self.busy, self.stopping) = (false, false);
+            }
             Event::Closed { said } => {
                 self.settle();
                 let said = match said.is_empty() {
@@ -136,12 +153,13 @@ impl Chat {
                     false => format!("\n\n```\n{said}\n```"),
                 };
                 self.note(format!(
-                    "Claude Code ended. The next message starts a new conversation.{said}"
+                    "{} ended. The next message starts a new conversation.{said}",
+                    self.engine.name()
                 ));
                 (self.busy, self.stopping) = (false, false);
             }
         }
-        None
+        Vec::new()
     }
 
     /// No call outlives its turn.
@@ -150,8 +168,10 @@ impl Chat {
             let text = std::mem::take(&mut self.live);
             self.items.push(Item::Text(text));
         }
+        let stopped = self.stopping;
         for call in self.calls() {
             match call.state {
+                State::Running if stopped => call.state = State::Failed("Stopped.".into()),
                 State::Running => call.state = State::Done,
                 State::Asking(_) => call.state = State::Denied,
                 _ => {}
@@ -191,9 +211,22 @@ impl Call {
         self.input[field].as_str().unwrap_or_default()
     }
 
-    /// The file it changes.
-    pub fn file(&self) -> Option<PathBuf> {
-        matches!(self.name.as_str(), "Edit" | "Write").then(|| self.text("file_path").into())
+    /// The files it changes.
+    pub fn files(&self) -> Vec<PathBuf> {
+        match self.name.as_str() {
+            "Edit" | "Write" => vec![self.text("file_path").into()],
+            "Patch" => self
+                .changes()
+                .flat_map(|c| [&c["path"], &c["kind"]["move_path"]])
+                .filter_map(|path| path.as_str().map(PathBuf::from))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What a patch does, file by file.
+    pub fn changes(&self) -> impl Iterator<Item = &Value> {
+        self.input["changes"].as_array().into_iter().flatten()
     }
 
     /// What it does, in a few words. Paths are given from `root`.
@@ -227,6 +260,14 @@ impl Call {
             "Read" => format!("Read {path}"),
             "Edit" => format!("Change {path}"),
             "Write" => format!("Write {path}"),
+            "Patch" => {
+                let mut titles = self.changes().map(|change| patch_title(change, root));
+                match (titles.next(), titles.count()) {
+                    (Some(one), 0) => one,
+                    (Some(one), more) => format!("{one}, and {more} more"),
+                    (None, _) => "Change nothing".into(),
+                }
+            }
             "Bash" => format!("Run {}", first(self.text("command"))),
             "Skill" => format!(
                 "Use the skill {}",
@@ -246,7 +287,7 @@ impl Call {
     }
 
     /// All of what the user is asked to allow, line by line.
-    pub fn detail(&self) -> Vec<(Mark, String)> {
+    pub fn detail(&self, root: &Path) -> Vec<(Mark, String)> {
         let plain = |text: &str| text.lines().map(|l| (Mark::Same, l.to_string())).collect();
         match self.name.as_str() {
             "Edit" => {
@@ -256,6 +297,16 @@ impl Call {
                 }
                 lines
             }
+            "Patch" => self
+                .changes()
+                .flat_map(|change| {
+                    let mut lines = patch_lines(change);
+                    if self.changes().count() > 1 {
+                        lines.insert(0, (Mark::Same, format!("{}:", patch_title(change, root))));
+                    }
+                    lines
+                })
+                .collect(),
             "Write" => changes(
                 self.before.as_deref().unwrap_or_default(),
                 self.text("content"),
@@ -277,6 +328,45 @@ impl Call {
                 lines
             }
         }
+    }
+}
+
+fn patch_title(change: &Value, root: &Path) -> String {
+    let short = |path: &Value| {
+        let path = Path::new(path.as_str().unwrap_or_default());
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
+    let (path, to) = (short(&change["path"]), &change["kind"]["move_path"]);
+    match change["kind"]["type"].as_str() {
+        Some("add") => format!("Write {path}"),
+        Some("delete") => format!("Delete {path}"),
+        _ if to.is_string() => format!("Move {path} to {}", short(to)),
+        _ => format!("Change {path}"),
+    }
+}
+
+/// A new or deleted file comes as its text, and any other change as a unified diff.
+fn patch_lines(change: &Value) -> Vec<(Mark, String)> {
+    let text = change["diff"].as_str().unwrap_or_default();
+    let all = |mark| text.lines().map(|l| (mark, l.to_string())).collect();
+    match change["kind"]["type"].as_str() {
+        Some("add") => all(Mark::In),
+        Some("delete") => all(Mark::Out),
+        _ => text
+            .lines()
+            .enumerate()
+            .filter(|(ix, line)| *ix > 0 || !line.starts_with("@@"))
+            .map(|(_, line)| match line.split_at_checked(1) {
+                Some(("+", line)) => (Mark::In, line.into()),
+                Some(("-", line)) => (Mark::Out, line.into()),
+                Some((" ", line)) => (Mark::Same, line.into()),
+                _ if line.starts_with("@@") => (Mark::Same, "⋯".into()),
+                _ => (Mark::Same, line.into()),
+            })
+            .collect(),
     }
 }
 
@@ -399,14 +489,14 @@ mod tests {
         chat.apply(ask("1", "Edit", input.clone()));
         assert_eq!((chat.items.len(), chat.asking()), (1, 1));
         chat.call("1").unwrap().state = State::Running;
-        assert_eq!(chat.apply(done("1", None)), Some("/p/a.ex".into()));
+        assert_eq!(chat.apply(done("1", None)), [PathBuf::from("/p/a.ex")]);
 
         // The question can come before the message that holds the call.
         chat.apply(ask("2", "Edit", input.clone()));
         chat.apply(tool("2", "Edit", input));
         assert_eq!((chat.items.len(), chat.asking()), (2, 1));
         chat.call("2").unwrap().state = State::Denied;
-        assert_eq!(chat.apply(done("2", Some("denied"))), None);
+        assert!(chat.apply(done("2", Some("denied"))).is_empty());
         assert_eq!(chat.call("2").unwrap().state, State::Denied);
     }
 
@@ -414,7 +504,7 @@ mod tests {
     fn a_read_file_is_not_a_changed_one() {
         let mut chat = Chat::default();
         chat.apply(tool("1", "Read", json!({"file_path": "/p/a.ex"})));
-        assert_eq!(chat.apply(done("1", None)), None);
+        assert!(chat.apply(done("1", None)).is_empty());
     }
 
     #[test]
@@ -457,7 +547,7 @@ mod tests {
                 Mark::Out => "-",
                 Mark::In => "+",
             };
-            let lines = call.detail();
+            let lines = call.detail(Path::new("/p"));
             lines
                 .iter()
                 .map(|(m, l)| format!("{}{l}", sign(*m)))
@@ -472,6 +562,31 @@ mod tests {
         let bash = call("Bash", bash, None);
         assert_eq!(text(&bash), [" a", " b", " run_in_background: true"]);
         assert_eq!(bash.title(Path::new("/p")), "Run a");
+
+        let patch = call(
+            "Patch",
+            json!({"changes": [
+                {"path": "/p/a", "kind": {"type": "update", "move_path": "/p/b"},
+                 "diff": "@@ -1,2 +1,2 @@\n x\n-1\n+2\n@@ -9 +9 @@\n-3\n"},
+                {"path": "/p/c", "kind": {"type": "delete"}, "diff": "-gone\n"},
+            ]}),
+            None,
+        );
+        assert_eq!(patch.title(Path::new("/p")), "Move a to b, and 1 more");
+        assert_eq!(
+            text(&patch),
+            [
+                " Move a to b:",
+                " x",
+                "-1",
+                "+2",
+                " ⋯",
+                "-3",
+                " Delete c:",
+                "--gone"
+            ]
+        );
+        assert_eq!(patch.files(), ["/p/a", "/p/b", "/p/c"].map(PathBuf::from));
 
         let eval = json!({"language": "elixir", "code": "1 + 1"});
         let eval = call("mcp__beamarium__evaluate", eval, None);

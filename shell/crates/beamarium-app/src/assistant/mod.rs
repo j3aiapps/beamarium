@@ -1,17 +1,22 @@
-//! The Assistant tab: a chat with the user's own Claude Code about the open project. It
-//! reads freely, and every edit, command and evaluation waits for the user's Allow, unless
+//! The Assistant tab: a chat with the user's own Claude Code or Codex about the open project.
+//! It reads freely, and every edit, command and evaluation waits for the user's Allow, unless
 //! they chose to always allow its kind in this project.
 
 mod allowed;
 pub mod bridge;
 mod chat;
 mod claude;
+mod codex;
+mod session;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::Arc;
+use std::time::Duration;
 
 use beamarium_app::core_client::CoreClient;
+use beamarium_app::preferences::Engine;
 use futures::StreamExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -24,13 +29,37 @@ use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
 
+use crate::appearance::Prefs;
 use crate::editor::EditorPane;
 use crate::problems;
 use allowed::Allowed;
 use chat::{Call, Chat, Item, Mark, State};
-use claude::{Event, Launch, Session};
+use session::{Event, Launch, Session};
 
-const INSTALL: &str = "https://code.claude.com/docs/en/setup";
+pub fn install_page(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Claude => "https://code.claude.com/docs/en/setup",
+        Engine::Codex => "https://developers.openai.com/codex/cli",
+    }
+}
+
+pub fn installed(engine: Engine) -> bool {
+    session::find(engine).is_some()
+}
+
+/// Codex's sign-in for Beamarium.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Account {
+    Unknown,
+    Checking,
+    Out,
+    /// The sign-in page is open in the browser.
+    Waiting,
+    /// The sign-in ended without an account.
+    NotFinished,
+    In,
+}
+
 /// The most problems a message tells the assistant about, and the most selected text.
 const PROBLEMS: usize = 20;
 const SELECTED: usize = 4_000;
@@ -46,6 +75,12 @@ pub struct Assistant {
     editor: WeakEntity<EditorPane>,
     /// The environment of the project's toolchain, once the core has told it.
     pub env: BTreeMap<String, String>,
+    /// Codex's folder in the app's data.
+    codex_home: PathBuf,
+    account: Account,
+    sign_in: Option<Child>,
+    /// What Settings says. A chat keeps the engine it began with.
+    chosen: Engine,
     chat: Chat,
     allowed: Allowed,
     /// The list of what is always allowed shows.
@@ -53,12 +88,12 @@ pub struct Assistant {
     session: Option<Session>,
     /// Counts sessions, so a late event of an old one is not taken for the new one's.
     generation: usize,
-    program: Option<PathBuf>,
     skills: Option<PathBuf>,
     skill_list: Vec<(String, String)>,
     input: Entity<TextareaState>,
     scroll: ScrollHandle,
     _typed: Subscription,
+    _prefs: Subscription,
 }
 
 impl Assistant {
@@ -85,27 +120,137 @@ impl Assistant {
                 }
             },
         );
-        let skills = claude::skills();
+        let skills = session::skills();
+        let chosen = Prefs::get(cx).assistant.engine;
         Assistant {
+            codex_home: data_dir.join("codex"),
+            account: Account::Unknown,
+            sign_in: None,
+            chosen,
             allowed: Allowed::load(data_dir.join("assistant.json"), &root),
             listing: false,
             root,
             core,
             editor,
             env: BTreeMap::new(),
-            chat: Chat::default(),
+            chat: Chat {
+                engine: chosen,
+                ..Chat::default()
+            },
             session: None,
             generation: 0,
-            program: claude::find(),
             skill_list: skills
                 .as_deref()
-                .map(claude::skill_list)
+                .map(session::skill_list)
                 .unwrap_or_default(),
             skills,
             input,
             scroll: ScrollHandle::new(),
             _typed: typed,
+            _prefs: cx.observe_global::<Prefs>(|panel, cx| panel.prefs_changed(cx)),
         }
+    }
+
+    fn prefs_changed(&mut self, cx: &mut Context<Self>) {
+        let chosen = Prefs::get(cx).assistant.engine;
+        if chosen == self.chosen {
+            return;
+        }
+        self.chosen = chosen;
+        if self.is_empty() {
+            self.chat.engine = chosen;
+        } else if chosen != self.chat.engine {
+            let name = chosen.name();
+            self.chat
+                .note(format!("{name} takes over with your next new chat."));
+        }
+        cx.notify();
+    }
+
+    pub fn account(&self) -> Account {
+        self.account
+    }
+
+    /// Asks Codex whether it is signed in, off the UI thread.
+    pub fn check_account(&mut self, cx: &mut Context<Self>) {
+        let Some(program) = session::find(Engine::Codex) else {
+            return;
+        };
+        let home = self.codex_home.clone();
+        self.account = Account::Checking;
+        cx.spawn(async move |this, cx| {
+            let status = cx.background_spawn(async move { codex::signed_in(&program, &home) });
+            let signed_in = status.await;
+            let _ = this.update(cx, |panel, cx| {
+                if panel.account == Account::Checking {
+                    panel.account = if signed_in { Account::In } else { Account::Out };
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn sign_in(&mut self, cx: &mut Context<Self>) {
+        self.stop_sign_in();
+        let started = session::find(Engine::Codex)
+            .and_then(|program| codex::sign_in(&program, &self.codex_home).ok());
+        self.account = match started.is_some() {
+            true => Account::Waiting,
+            false => Account::NotFinished,
+        };
+        self.sign_in = started;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            loop {
+                let pause = cx.background_executor().timer(Duration::from_millis(300));
+                pause.await;
+                let waits = this.update(cx, |panel, cx| {
+                    let Some(child) = &mut panel.sign_in else {
+                        return false;
+                    };
+                    let Ok(None) = child.try_wait() else {
+                        let ok = matches!(child.wait(), Ok(status) if status.success());
+                        panel.sign_in = None;
+                        panel.account = if ok {
+                            Account::In
+                        } else {
+                            Account::NotFinished
+                        };
+                        cx.notify();
+                        return false;
+                    };
+                    true
+                });
+                if !matches!(waits, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn stop_sign_in(&mut self) {
+        if let Some(mut child) = self.sign_in.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    pub fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
+        self.stop_sign_in();
+        self.account = Account::Out;
+        cx.notify();
+    }
+
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        let Some(program) = session::find(Engine::Codex) else {
+            return;
+        };
+        if codex::sign_out(&program, &self.codex_home) {
+            self.account = Account::Out;
+        }
+        cx.notify();
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -131,15 +276,14 @@ impl Assistant {
         if text.is_empty() || self.chat.busy {
             return;
         }
-        // Someone who just installed it should not have to restart the app.
-        self.program = self.program.take().or_else(claude::find);
-        let Some(program) = self.program.clone() else {
+        let Some(program) = session::find(self.chat.engine) else {
             return cx.notify();
         };
         if self.session.is_none()
             && let Err(e) = self.start(program, cx)
         {
-            self.chat.note(format!("Claude Code did not start: {e}"));
+            let name = self.chat.engine.name();
+            self.chat.note(format!("{name} did not start: {e}"));
             return cx.notify();
         }
         let context = self.context(cx);
@@ -155,6 +299,8 @@ impl Assistant {
 
     fn start(&mut self, program: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
         let launch = Launch {
+            engine: self.chat.engine,
+            codex_home: self.codex_home.clone(),
             program,
             root: self.root.clone(),
             env: self.env.clone(),
@@ -188,18 +334,24 @@ impl Assistant {
 
     fn take(&mut self, event: Event, cx: &mut Context<Self>) {
         let at_end = self.scroll.offset().y <= -self.scroll.max_offset().y + px(24.);
-        if matches!(event, Event::Closed { .. }) {
+        if matches!(event, Event::Closed { .. } | Event::SignedOut) {
             self.session = None;
+            // The program may still have to end, which is no news.
+            self.generation += 1;
+        }
+        if event == Event::SignedOut {
+            self.account = Account::Out;
         }
         let asked = match &event {
             Event::Ask { id, .. } => Some(id.clone()),
             _ => None,
         };
-        if let Some(path) = self.chat.apply(event) {
+        for path in self.chat.apply(event) {
             cx.emit(Changed(path));
         }
         if let Some(call) = asked.and_then(|id| self.chat.call(&id))
-            && let Some(file) = call.file()
+            && call.name == "Write"
+            && let Some(file) = call.files().first()
         {
             call.before = std::fs::read_to_string(file).ok();
         }
@@ -227,10 +379,13 @@ impl Assistant {
     }
 
     fn unsaved(&self, call: &Call, cx: &App) -> bool {
-        let editor = self.editor.upgrade();
-        call.file()
-            .zip(editor)
-            .is_some_and(|(file, editor)| editor.read(cx).unsaved_under(&file).is_some())
+        self.editor.upgrade().is_some_and(|editor| {
+            let editor = editor.read(cx);
+            let files = call.files();
+            files
+                .iter()
+                .any(|file| editor.unsaved_under(file).is_some())
+        })
     }
 
     /// Allows this call, and from now on each one of its kind in this project.
@@ -278,7 +433,7 @@ impl Assistant {
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(session) = &mut self.session
+        if let Some(session) = &self.session
             && self.chat.busy
         {
             self.chat.stopping = true;
@@ -290,7 +445,10 @@ impl Assistant {
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation += 1;
         self.session = None;
-        self.chat = Chat::default();
+        self.chat = Chat {
+            engine: self.chosen,
+            ..Chat::default()
+        };
         self.focus(window, cx);
         cx.notify();
     }
@@ -355,6 +513,8 @@ impl Assistant {
             }),
         });
         json!({
+            "engine": self.chat.engine,
+            "account": format!("{:?}", self.account),
             "busy": self.chat.busy,
             "asking": self.asking(),
             "live": self.chat.live,
@@ -380,7 +540,12 @@ impl Assistant {
         }
     }
 
-    fn intro(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn intro(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let engine = self.chat.engine;
+        let missing = session::find(engine).is_none();
+        if engine == Engine::Codex && self.account == Account::Unknown {
+            self.check_account(cx);
+        }
         let theme = cx.theme().clone();
         let muted = |text: &str| {
             div()
@@ -388,7 +553,10 @@ impl Assistant {
                 .child(text.to_string())
         };
         let skills = self.skill_list.iter().map(|(name, about)| {
-            let start = format!("/beamarium:{name} ");
+            let start = match engine {
+                Engine::Claude => format!("/beamarium:{name} "),
+                Engine::Codex => format!("${name} "),
+            };
             div()
                 .id(SharedString::from(format!("skill-{name}")))
                 .px_2()
@@ -408,7 +576,7 @@ impl Assistant {
                 .child(div().child(name.replace('-', " ")))
                 .child(muted(about).text_xs())
         });
-        let missing = self.program.is_none().then(|| {
+        let boxed = |text: String| {
             div()
                 .flex()
                 .flex_col()
@@ -417,30 +585,64 @@ impl Assistant {
                 .rounded(px(6.))
                 .border_1()
                 .border_color(theme.warning)
-                .child("The assistant runs Claude Code, which is not on this Mac yet.")
-                .child(
-                    div()
-                        .id("assistant-install")
-                        .text_color(theme.link)
-                        .cursor_pointer()
-                        .child("How to install it")
-                        .on_click(|_, _, cx| cx.open_url(INSTALL)),
-                )
-        });
+                .child(text)
+        };
+        let link = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .text_color(theme.link)
+                .cursor_pointer()
+                .child(label)
+        };
+        let needs = if missing {
+            let text = format!(
+                "The assistant runs {}, which is not on this Mac yet.",
+                engine.name()
+            );
+            Some(
+                boxed(text).child(
+                    link("assistant-install", "How to install it")
+                        .on_click(move |_, _, cx| cx.open_url(install_page(engine))),
+                ),
+            )
+        } else if engine == Engine::Codex {
+            match self.account {
+                Account::Out | Account::NotFinished => Some(
+                    boxed("Codex needs a sign-in for Beamarium.".into()).child(
+                        link("assistant-sign-in", "Sign in with ChatGPT")
+                            .on_click(cx.listener(|panel, _, _, cx| panel.sign_in(cx))),
+                    ),
+                ),
+                Account::Waiting => Some(
+                    boxed("Sign in on the page that opened in your browser.".into()).child(
+                        link("assistant-sign-in-cancel", "Cancel")
+                            .on_click(cx.listener(|panel, _, _, cx| panel.cancel_sign_in(cx))),
+                    ),
+                ),
+                Account::Unknown | Account::Checking | Account::In => None,
+            }
+        } else {
+            None
+        };
+        let company = match engine {
+            Engine::Claude => "Anthropic",
+            Engine::Codex => "OpenAI",
+        };
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .children(missing)
+            .children(needs)
             .child(muted(
                 "Ask about the code, an error, or the running node. The assistant reads \
                  freely, and asks before each edit, command, or evaluation, unless you choose Always \
                  allow.",
             ))
-            .child(muted(
-                "It runs your own Claude Code. Your messages and what it reads go to \
-                 Anthropic under your account.",
-            ))
+            .child(muted(&format!(
+                "It runs your own {}. Your messages and what it reads go to {company} under \
+                 your account.",
+                engine.name()
+            )))
             .child(muted("Start with a skill:").mt_1())
             .children(skills)
     }
@@ -480,7 +682,7 @@ impl Assistant {
         let title = call.title(&self.root);
         let unsaved = self.unsaved(call, cx);
         let rule = allowed::rule(call, &self.root);
-        let detail = call.detail();
+        let detail = call.detail(&self.root);
         // About what fits before the card scrolls.
         let long =
             (detail.len() > 14).then(|| format!("{} lines. Scroll to see all.", detail.len()));
@@ -722,5 +924,11 @@ impl Render for Assistant {
             )
             .children(question)
             .child(Textarea::new(&self.input))
+    }
+}
+
+impl Drop for Assistant {
+    fn drop(&mut self) {
+        self.stop_sign_in();
     }
 }

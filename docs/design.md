@@ -343,17 +343,18 @@ M1 builds the whole loop thinly and proves it on the real surface. Only M1 has a
 | M2. Runtime depth | Gutter tracing, the in-IDE console, a message sequence diagram from traces, process actions, OTP version skew handling | After M1 |
 | M3. Tests | ExUnit formatter in the test subprocess, EUnit and Common Test, inline failures, rerun failed | After M2 |
 | M4. Distribution | Signed macOS app bundle with the core release inside, Beamarium's own auto-update, Linux build | After M3 |
-| M5. Agents | An Assistant tab that runs the user's Claude Code, an MCP endpoint in the core for the running node, and skills for Elixir and Erlang | After M4 |
+| M5. Agents | An Assistant tab that runs the user's Claude Code or Codex, an MCP endpoint in the core for the running node, and skills for Elixir and Erlang | After M4 |
 
 ## The assistant
 
-The shell runs the `claude` on the user's Mac, unmodified and under its own sign-in, and exchanges JSON lines with it. Beamarium never sees or keeps a credential.
+The shell runs the `claude` or the `codex` on the user's Mac, unmodified and under its own sign-in, and exchanges JSON lines with it. Settings says which one. Beamarium never reads a credential.
 
 - **Permission.** Reads inside the project run at once. Claude Code sends every other call to the shell as a question, and the shell shows all of what would run before the user allows it. The settings of the user and of the project are not loaded, because a project's own settings could allow tools or run hooks without a question.
+- **Codex.** `codex app-server` asks only as far as its settings say, and has no switch to ignore the user's own. So it gets a folder of its own in the app's data, which needs one ChatGPT sign-in there, and `~/.codex` is not touched. Its commands run in a sandbox that reads the project and the system's tools, writes nothing, and has no network. A command that needs more, and every change to a file, is a question. Codex reports these limits when a chat starts, and the shell does not use one that reports others.
 - **Always allow.** The user can allow a kind of call from then on, for one project: ordinary files of the project, a `mix` or `rebar3` task, one exact command, one site, or evaluation. The shell answers those questions itself. The choices are in `assistant.json` in the app's data folder, so a repository cannot bring its own. Hidden files, files outside the project, and files with unsaved text still ask.
 - **Node tools.** The core serves `Beamarium.AssistantTools` over MCP on `tools.sock`, beside the shell's socket in a folder only the user can open. `beamarium --tools <socket>` bridges it to standard input and output. `evaluate` and `trace_function` ask first. The others only look.
-- **Edits.** An allowed edit is written to disk by Claude Code. The editor reloads the file, and the shell reports it to the core as a save, so it builds and hot-loads. A file with unsaved edits gets a warning in the question, and the usual conflict prompt after it.
-- **Skills.** `assistant/` is a Claude Code plugin that ships in the app's resources.
+- **Edits.** An allowed edit is written to disk by the assistant's program. The editor reloads the file, and the shell reports it to the core as a save, so it builds and hot-loads. A file with unsaved edits gets a warning in the question, and the usual conflict prompt after it.
+- **Skills.** `assistant/` is a Claude Code plugin that ships in the app's resources. Codex reads the same skills.
 
 ## Alternatives rejected
 
