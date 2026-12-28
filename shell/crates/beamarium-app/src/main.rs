@@ -1862,6 +1862,7 @@ fn main() {
                         let assistant = cx.new(|cx| {
                             assistant::Assistant::new(
                                 folder.clone(),
+                                &data_dir,
                                 core.clone(),
                                 editor.downgrade(),
                                 window,

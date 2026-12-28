@@ -1,6 +1,8 @@
 //! The Assistant tab: a chat with the user's own Claude Code about the open project. It
-//! reads freely, and every edit, command and evaluation waits for the user's Allow.
+//! reads freely, and every edit, command and evaluation waits for the user's Allow, unless
+//! they chose to always allow its kind in this project.
 
+mod allowed;
 pub mod bridge;
 mod chat;
 mod claude;
@@ -24,6 +26,7 @@ use gpui_component::tooltip::Tooltip;
 
 use crate::editor::EditorPane;
 use crate::problems;
+use allowed::Allowed;
 use chat::{Call, Chat, Item, Mark, State};
 use claude::{Event, Launch, Session};
 
@@ -44,6 +47,9 @@ pub struct Assistant {
     /// The environment of the project's toolchain, once the core has told it.
     pub env: BTreeMap<String, String>,
     chat: Chat,
+    allowed: Allowed,
+    /// The list of what is always allowed shows.
+    listing: bool,
     session: Option<Session>,
     /// Counts sessions, so a late event of an old one is not taken for the new one's.
     generation: usize,
@@ -58,6 +64,7 @@ pub struct Assistant {
 impl Assistant {
     pub fn new(
         root: PathBuf,
+        data_dir: &Path,
         core: Arc<CoreClient>,
         editor: WeakEntity<EditorPane>,
         window: &mut Window,
@@ -80,6 +87,8 @@ impl Assistant {
         );
         let skills = claude::skills();
         Assistant {
+            allowed: Allowed::load(data_dir.join("assistant.json"), &root),
+            listing: false,
             root,
             core,
             editor,
@@ -194,10 +203,61 @@ impl Assistant {
         {
             call.before = std::fs::read_to_string(file).ok();
         }
+        self.answer_allowed(cx);
         if at_end || self.chat.asking() > 0 {
             self.scroll.scroll_to_bottom();
         }
         cx.notify();
+    }
+
+    /// Allows the waiting calls that the user always allows. An edit of a file with unsaved
+    /// text still waits, since it would conflict.
+    fn answer_allowed(&mut self, cx: &mut Context<Self>) {
+        let waiting = self.chat.items.iter().filter_map(|item| match item {
+            Item::Call(call) if matches!(call.state, State::Asking(_)) => Some(call),
+            _ => None,
+        });
+        let covered: Vec<_> = waiting
+            .filter(|call| self.allowed.covers(call) && !self.unsaved(call, cx))
+            .map(|call| call.id.clone())
+            .collect();
+        for id in covered {
+            self.answer(&id, true, cx);
+        }
+    }
+
+    fn unsaved(&self, call: &Call, cx: &App) -> bool {
+        let editor = self.editor.upgrade();
+        call.file()
+            .zip(editor)
+            .is_some_and(|(file, editor)| editor.read(cx).unsaved_under(&file).is_some())
+    }
+
+    /// Allows this call, and from now on each one of its kind in this project.
+    pub fn always(&mut self, id: &str, cx: &mut Context<Self>) {
+        let rule = self.chat.call(id).map(|call| call.clone());
+        let Some(rule) = rule.and_then(|call| allowed::rule(&call, &self.root)) else {
+            return;
+        };
+        let saved = self.allowed.add(rule);
+        self.kept(saved);
+        self.answer(id, true, cx);
+        self.answer_allowed(cx);
+    }
+
+    fn ask_again(&mut self, rule: &str, cx: &mut Context<Self>) {
+        let saved = self.allowed.remove(rule);
+        self.kept(saved);
+        self.listing &= !self.allowed.rules.is_empty();
+        cx.notify();
+    }
+
+    fn kept(&mut self, saved: std::io::Result<()>) {
+        if let Err(e) = saved {
+            self.chat.note(format!(
+                "What you always allow could not be saved, so it changes in this window only: {e}"
+            ));
+        }
     }
 
     pub fn answer(&mut self, id: &str, allow: bool, cx: &mut Context<Self>) {
@@ -298,6 +358,8 @@ impl Assistant {
             "busy": self.chat.busy,
             "asking": self.asking(),
             "live": self.chat.live,
+            "always": self.allowed.rules,
+            "listing": self.listing,
             "skills": self.skill_list.iter().map(|(name, _)| name).collect::<Vec<_>>(),
             "items": items.collect::<Vec<_>>(),
         })
@@ -305,13 +367,16 @@ impl Assistant {
 
     /// Answers the first call that waits, for the live checks.
     #[cfg(debug_assertions)]
-    pub fn answer_first(&mut self, allow: bool, cx: &mut Context<Self>) {
+    pub fn answer_first(&mut self, answer: &str, cx: &mut Context<Self>) {
         let first = self.chat.items.iter().find_map(|item| match item {
             Item::Call(call) if matches!(call.state, State::Asking(_)) => Some(call.id.clone()),
             _ => None,
         });
         if let Some(id) = first {
-            self.answer(&id, allow, cx);
+            match answer {
+                "always" => self.always(&id, cx),
+                _ => self.answer(&id, answer == "allow", cx),
+            }
         }
     }
 
@@ -369,7 +434,8 @@ impl Assistant {
             .children(missing)
             .child(muted(
                 "Ask about the code, an error, or the running node. The assistant reads \
-                 freely, and asks before each edit, command, or evaluation.",
+                 freely, and asks before each edit, command, or evaluation, unless you choose Always \
+                 allow.",
             ))
             .child(muted(
                 "It runs your own Claude Code. Your messages and what it reads go to \
@@ -412,10 +478,8 @@ impl Assistant {
     fn question(&self, call: &Call, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let title = call.title(&self.root);
-        let unsaved = call.file().is_some_and(|file| {
-            let editor = self.editor.upgrade();
-            editor.is_some_and(|e| e.read(cx).unsaved_under(&file).is_some())
-        });
+        let unsaved = self.unsaved(call, cx);
+        let rule = allowed::rule(call, &self.root);
         let detail = call.detail();
         // About what fits before the card scrolls.
         let long =
@@ -433,14 +497,11 @@ impl Assistant {
                 .child(div().flex_shrink_0().w(px(8.)).child(sign))
                 .child(div().flex_1().min_w_0().child(text))
         });
-        let button = |allow: bool| {
-            let (label, id) = match allow {
-                true => ("Allow", format!("allow-{}", call.id)),
-                false => ("Deny", format!("deny-{}", call.id)),
-            };
+        let button = |label: &'static str| {
+            let allow = label == "Allow";
             let call = call.id.clone();
             div()
-                .id(SharedString::from(id))
+                .id(SharedString::from(format!("{label}-{call}")))
                 .px_3()
                 .py_1()
                 .rounded(px(5.))
@@ -453,7 +514,10 @@ impl Assistant {
                 .when(!allow, |d| {
                     d.bg(theme.background).hover(|s| s.bg(theme.secondary))
                 })
-                .on_click(cx.listener(move |panel, _, _, cx| panel.answer(&call, allow, cx)))
+                .on_click(cx.listener(move |panel, _, _, cx| match label {
+                    "Always allow" => panel.always(&call, cx),
+                    _ => panel.answer(&call, allow, cx),
+                }))
                 .child(label)
         };
         div()
@@ -495,9 +559,16 @@ impl Assistant {
                 div()
                     .flex()
                     .gap_2()
-                    .child(button(true))
-                    .child(button(false)),
+                    .child(button("Allow"))
+                    .children(rule.is_some().then(|| button("Always allow")))
+                    .child(button("Deny")),
             )
+            .children(rule.map(|rule| {
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("Always allow covers: {rule}"))
+            }))
     }
 }
 
@@ -541,6 +612,16 @@ impl Render for Assistant {
                         .on_click(cx.listener(|panel, _, _, cx| panel.stop(cx))),
                 )
             })
+            .when(!self.allowed.rules.is_empty(), |d| {
+                d.child(
+                    chip("assistant-allowed", "Always allowed").on_click(cx.listener(
+                        |panel, _, _, cx| {
+                            panel.listing = !panel.listing;
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
             .child(
                 chip("assistant-new", "New chat")
                     .on_click(cx.listener(|panel, _, window, cx| panel.new_chat(window, cx))),
@@ -568,6 +649,45 @@ impl Render for Assistant {
         if !self.chat.live.is_empty() {
             items.push(markdown(self.chat.items.len(), &self.chat.live).into_any_element());
         }
+        let listed = self.listing.then(|| {
+            let rows = self.allowed.rules.iter().enumerate().map(|(ix, rule)| {
+                let taken = rule.clone();
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(rule.clone()))
+                    .child(
+                        div()
+                            .id(("ask-again", ix))
+                            .flex_shrink_0()
+                            .text_color(theme.link)
+                            .cursor_pointer()
+                            .child("Ask again")
+                            .on_click(
+                                cx.listener(move |panel, _, _, cx| panel.ask_again(&taken, cx)),
+                            ),
+                    )
+            });
+            div()
+                .id("assistant-always")
+                .flex_shrink_0()
+                .max_h(px(200.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme.border)
+                .text_xs()
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child("Runs without a question in this project:"),
+                )
+                .children(rows)
+        });
         let question = self.chat.items.iter().find_map(|item| match item {
             Item::Call(call) if matches!(call.state, State::Asking(_)) => Some(call),
             _ => None,
@@ -583,7 +703,10 @@ impl Render for Assistant {
             .px_2()
             .pb_2()
             .text_sm()
-            .when(!self.is_empty(), |d| d.child(bar))
+            .when(!self.is_empty() || !self.allowed.rules.is_empty(), |d| {
+                d.child(bar)
+            })
+            .children(listed)
             .child(
                 div()
                     .id("assistant-chat")

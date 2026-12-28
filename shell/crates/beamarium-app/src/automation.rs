@@ -388,9 +388,9 @@ fn execute(
             click(window, point(px(number(x)?), px(number(y)?)), modifiers, cx);
             Ok("ok".into())
         }
-        ["assistant", answer @ ("allow" | "deny")] => {
+        ["assistant", answer @ ("allow" | "always" | "deny")] => {
             let assistant = workspace.read(cx).assistant.clone();
-            assistant.update(cx, |a, cx| a.answer_first(*answer == "allow", cx));
+            assistant.update(cx, |a, cx| a.answer_first(answer, cx));
             Ok("ok".into())
         }
         ["right-click", x, y] => {
