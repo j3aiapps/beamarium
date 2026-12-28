@@ -27,7 +27,7 @@ pub fn heading(count: usize, cx: &App) -> impl IntoElement + use<> {
         })
 }
 
-fn severity(severity: Option<DiagnosticSeverity>) -> &'static str {
+pub fn severity(severity: Option<DiagnosticSeverity>) -> &'static str {
     match severity {
         Some(DiagnosticSeverity::ERROR) | None => "error",
         Some(DiagnosticSeverity::WARNING) => "warning",

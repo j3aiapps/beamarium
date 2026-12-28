@@ -47,6 +47,9 @@ actions!(
         ToggleTrace,
         StopAllTraces,
         ShowTrace,
+        ShowAssistant,
+        NewChat,
+        StopAssistant,
         ToggleDocsPanel,
         ToggleDocsFollow,
         ToggleDocsWindow,
@@ -291,6 +294,16 @@ const COMMANDS: &[Command] = &[
         Box::new(StopAllTraces)
     }),
     panel("Show the Trace", "Trace", || Box::new(ShowTrace)),
+    Command {
+        label: "Ask the Assistant",
+        category: "Assistant",
+        menu: None,
+        separated: false,
+        key: Some("cmd-shift-a"),
+        action: || Box::new(ShowAssistant),
+    },
+    panel("New Chat", "Assistant", || Box::new(NewChat)),
+    panel("Stop", "Assistant", || Box::new(StopAssistant)),
     app(
         "Show Documentation",
         "Help",

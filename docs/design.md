@@ -26,7 +26,7 @@ v1 is seven features, in this order. Each one serves the loop above, and anythin
 6. Save, compile, and hot-load.
 7. Test runs with structured results. ExUnit first, then EUnit and Common Test.
 
-Out of v1, with room left in the design. A message sequence diagram drawn from traces. A step debugger (EDB speaks DAP and needs the `+D` emulator flag, so the node launcher takes emulator flags from day one). An MCP endpoint for AI agents. Remote nodes over the network. Windows.
+Out of v1, with room left in the design. A message sequence diagram drawn from traces. A step debugger (EDB speaks DAP and needs the `+D` emulator flag, so the node launcher takes emulator flags from day one). Remote nodes over the network. Windows.
 
 ## Measured facts the design rests on
 
@@ -341,7 +341,16 @@ M1 builds the whole loop thinly and proves it on the real surface. Only M1 has a
 | M2. Runtime depth | Gutter tracing, the in-IDE console, a message sequence diagram from traces, process actions, OTP version skew handling | After M1 |
 | M3. Tests | ExUnit formatter in the test subprocess, EUnit and Common Test, inline failures, rerun failed | After M2 |
 | M4. Distribution | Signed macOS app bundle with the core release inside, Beamarium's own auto-update, Linux build | After M3 |
-| M5. Agents | MCP endpoint in the core. Read diagnostics, runtime state, diagrams, and traces, and propose buffer edits that the shell applies through `BufferStore` | After M4 |
+| M5. Agents | An Assistant tab that runs the user's Claude Code, an MCP endpoint in the core for the running node, and skills for Elixir and Erlang | After M4 |
+
+## The assistant
+
+The shell runs the `claude` on the user's Mac, unmodified and under its own sign-in, and exchanges JSON lines with it. Beamarium never sees or keeps a credential.
+
+- **Permission.** Reads inside the project run at once. Claude Code sends every other call to the shell as a question, and the shell shows all of what would run before the user allows it. The settings of the user and of the project are not loaded, because a project's own settings could allow tools or run hooks without a question.
+- **Node tools.** The core serves `Beamarium.AssistantTools` over MCP on `tools.sock`, beside the shell's socket in a folder only the user can open. `beamarium --tools <socket>` bridges it to standard input and output. `evaluate` and `trace_function` ask first. The others only look.
+- **Edits.** An allowed edit is written to disk by Claude Code. The editor reloads the file, and the shell reports it to the core as a save, so it builds and hot-loads. A file with unsaved edits gets a warning in the question, and the usual conflict prompt after it.
+- **Skills.** `assistant/` is a Claude Code plugin that ships in the app's resources.
 
 ## Alternatives rejected
 

@@ -1,5 +1,6 @@
 mod appearance;
 mod assets;
+mod assistant;
 #[cfg(debug_assertions)]
 mod automation;
 mod console;
@@ -186,6 +187,9 @@ pub struct Workspace {
     /// Watches the workspace folder until the window closes. `None` if watching failed.
     watch: Option<Rc<Watch>>,
     pub hotload: HotLoad,
+    pub assistant: Entity<assistant::Assistant>,
+    _assistant_changed: gpui::Subscription,
+    _assistant_asks: gpui::Subscription,
     _saved: gpui::Subscription,
     _sequence_shown: gpui::Subscription,
     /// Keeps the file tree on the editor's active file.
@@ -200,6 +204,8 @@ const GRIP: f32 = 5.;
 /// The height the bottom pane grows to when the traced calls show as a sequence diagram,
 /// enough for two calls between two processes.
 const SEQUENCE_HEIGHT: f32 = 340.;
+/// The least width a chat with code in it reads well in.
+const ASSISTANT_WIDTH: f32 = 380.;
 
 /// The longest quit waits for the language servers to stop.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
@@ -421,6 +427,11 @@ impl Workspace {
                 if rebar3 {
                     self.servers.need(ServerKind::Elp, toolchain.otp_major);
                 }
+                self.assistant.update(cx, |assistant, _| {
+                    if assistant.env.is_empty() {
+                        assistant.env = toolchain.env.clone();
+                    }
+                });
                 self.envs.insert(toolchain.project, toolchain.env);
             }
             CoreUpdate::Runtime(ToShell::Build {
@@ -942,6 +953,7 @@ impl Workspace {
 pub enum RightPane {
     Runtime,
     Docs,
+    Assistant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -982,8 +994,22 @@ impl Workspace {
                 window.remove_window()
             });
         }
+        if pane == RightPane::Assistant {
+            self.sizes.grow(Pane::Right, ASSISTANT_WIDTH);
+        }
         self.right = pane;
         self.sync_docs(cx);
+    }
+
+    /// The assistant changed a file, which counts as a save of it.
+    fn assistant_changed(&mut self, path: PathBuf) {
+        if let Some(project) = self.project_of(&path) {
+            self.core.request(|_| ToCore::Saved {
+                project,
+                path,
+                version: 0,
+            });
+        }
     }
 
     /// Tells the Docs panel whether it is on screen and where.
@@ -1249,6 +1275,10 @@ impl Render for Workspace {
             .children(editor_content)
             .children(pane)
             .children(toast);
+        let assistant_heading = match self.assistant.read(cx).asking() {
+            0 => "Assistant".to_string(),
+            asking => format!("Assistant ({asking})"),
+        };
         let runtime = self
             .region("runtime")
             .w(px(sizes.right))
@@ -1258,17 +1288,25 @@ impl Render for Workspace {
             .bg(theme.sidebar)
             .border_l_1()
             .border_color(theme.border)
-            .child(div().flex().children(
-                [("Runtime", RightPane::Runtime), ("Docs", RightPane::Docs)].map(|(name, pane)| {
-                    heading(name.into())
-                        .id(name)
-                        .when(self.right == pane, |d| d.text_color(theme.foreground))
-                        .on_click(cx.listener(move |ws, _, _, cx| ws.show_right(pane, cx)))
-                }),
-            ))
+            .child(
+                div().flex().children(
+                    [
+                        ("Runtime".to_string(), RightPane::Runtime),
+                        ("Docs".to_string(), RightPane::Docs),
+                        (assistant_heading, RightPane::Assistant),
+                    ]
+                    .map(|(name, pane)| {
+                        heading(name.into())
+                            .id(("right-tab", pane as usize))
+                            .when(self.right == pane, |d| d.text_color(theme.foreground))
+                            .on_click(cx.listener(move |ws, _, _, cx| ws.show_right(pane, cx)))
+                    }),
+                ),
+            )
             .child(div().flex_1().min_h_0().map(|d| match self.right {
                 RightPane::Runtime => d.child(self.runtime.clone()),
                 RightPane::Docs => d.child(self.docs.clone()),
+                RightPane::Assistant => d.child(self.assistant.clone()),
             }))
             .child(grip(Pane::Right));
         let bottom = self
@@ -1571,6 +1609,17 @@ fn adopt_login_path() {
 }
 
 fn main() {
+    // Claude Code runs this form of the program to reach the core's tools.
+    let mut args = std::env::args_os().skip(1);
+    if let (Some("--tools"), Some(socket)) =
+        (args.next().as_deref().and_then(|a| a.to_str()), args.next())
+    {
+        if let Err(e) = assistant::bridge::run(Path::new(&socket)) {
+            eprintln!("beamarium: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     adopt_login_path();
     log_milestone("launched");
     let args = match parse_args() {
@@ -1810,6 +1859,15 @@ fn main() {
                                 }
                             }),
                         };
+                        let assistant = cx.new(|cx| {
+                            assistant::Assistant::new(
+                                folder.clone(),
+                                core.clone(),
+                                editor.downgrade(),
+                                window,
+                                cx,
+                            )
+                        });
                         let tree = cx.new(|cx| FileTree::new(folder, hooks, cx));
                         let ws = cx.new(|cx| {
                             let traces = cx.new(|cx| {
@@ -1824,6 +1882,15 @@ fn main() {
                                         cx.notify();
                                     },
                                 ),
+                                _assistant_changed: cx.subscribe(
+                                    &assistant,
+                                    |ws: &mut Workspace, _, changed: &assistant::Changed, _| {
+                                        ws.assistant_changed(changed.0.clone())
+                                    },
+                                ),
+                                // The tab's heading counts the questions.
+                                _assistant_asks: cx.observe(&assistant, |_, _, cx| cx.notify()),
+                                assistant,
                                 _saved: cx.subscribe(&editor, |ws: &mut Workspace, _, saved, _| {
                                     ws.saved(saved)
                                 }),

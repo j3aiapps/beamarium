@@ -388,6 +388,11 @@ fn execute(
             click(window, point(px(number(x)?), px(number(y)?)), modifiers, cx);
             Ok("ok".into())
         }
+        ["assistant", answer @ ("allow" | "deny")] => {
+            let assistant = workspace.read(cx).assistant.clone();
+            assistant.update(cx, |a, cx| a.answer_first(*answer == "allow", cx));
+            Ok("ok".into())
+        }
         ["right-click", x, y] => {
             let at = point(px(number(x)?), px(number(y)?));
             press_at(window, MouseButton::Right, at, Modifiers::default(), cx);
@@ -874,6 +879,11 @@ fn query(what: &str, window: &Window, ws: &Workspace, cx: &App) -> Result<String
                     })
                 }),
             })
+        }
+        "assistant" => {
+            let mut shown = ws.assistant.read(cx).describe();
+            shown["shown"] = json!(ws.right == crate::RightPane::Assistant);
+            shown
         }
         "window" => json!(ws.window_state(cx)),
         "console" => {

@@ -228,6 +228,72 @@ defmodule Beamarium.Agent do
     end
   end
 
+  @doc """
+  The documentation of `module`, or of its functions and macros named `function`, as Markdown,
+  from the module the node runs. A name the node does not know makes no atom there.
+  """
+  @spec docs(node(), String.t(), String.t() | nil) :: {:ok, String.t()} | {:error, term()}
+  def docs(node, module, function) do
+    with {:ok, atom} <- remote_module(node, module),
+         {:docs_v1, _, _, _, doc, _, docs} <-
+           :erpc.call(node, Code, :fetch_docs, [atom], @timeout) do
+      {:ok, docs_text(module, function, doc, docs)}
+    else
+      {:error, reason} when is_binary(reason) -> {:error, reason}
+      {:error, _} -> {:error, "#{module} has no documentation on this node"}
+    end
+  catch
+    :error, {:exception, :undef, _} ->
+      {:error, "The node has no Elixir to read documentation with"}
+
+    kind, reason ->
+      {:error, {kind, reason}}
+  end
+
+  # The node's atom for a module it has loaded or could load.
+  defp remote_module(node, name) do
+    full = if name =~ ~r/^[A-Z]/, do: "Elixir." <> name, else: String.trim_leading(name, ":")
+    known = :erpc.call(node, :code, :where_is_file, [~c"#{full}.beam"], @timeout) != :non_existing
+
+    convert = if known, do: :binary_to_atom, else: :binary_to_existing_atom
+    {:ok, :erpc.call(node, :erlang, convert, [full], @timeout)}
+  catch
+    :error, {:exception, :badarg, _} -> {:error, "The node has no module #{name}"}
+  end
+
+  defp docs_text(module, nil, doc, docs) do
+    listed =
+      for {{kind, _, _} = id, _, signature, doc, _} <- docs,
+          kind in [:function, :macro],
+          doc != :hidden,
+          do: "- `#{signature(id, signature)}` #{doc |> doc_text() |> first_line()}"
+
+    Enum.join(["# #{module}", doc_text(doc), "## Functions", Enum.join(listed, "\n")], "\n\n")
+  end
+
+  defp docs_text(module, function, _, docs) do
+    found =
+      for {{kind, name, _} = id, _, signature, doc, _} <- docs,
+          kind in [:function, :macro],
+          Atom.to_string(name) == function,
+          do: "## `#{signature(id, signature)}`\n\n#{doc_text(doc)}"
+
+    case found do
+      [] -> "#{module} documents no function named #{function}"
+      _ -> Enum.join(["# #{module}.#{function}" | found], "\n\n")
+    end
+  end
+
+  defp signature({_, name, arity}, []), do: "#{name}/#{arity}"
+  defp signature(_, signature), do: Enum.join(signature, " ")
+
+  # Erlang's documentation is Markdown since OTP 27, and a term before that.
+  defp doc_text(%{"en" => text}) when is_binary(text), do: text
+  defp doc_text(%{"en" => other}), do: inspect(other, limit: 200, printable_limit: 4_000)
+  defp doc_text(_), do: "(no documentation)"
+
+  defp first_line(text), do: text |> String.split("\n", parts: 2) |> hd() |> String.slice(0, 160)
+
   @doc "Ends the evaluation running in the node's REPL, if one is."
   @spec eval_stop(node()) :: :ok | {:error, term()}
   def eval_stop(node) do

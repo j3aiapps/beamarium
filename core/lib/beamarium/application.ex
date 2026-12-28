@@ -17,6 +17,7 @@ defmodule Beamarium.Application do
             Beamarium.Topology,
             Beamarium.Tests,
             Beamarium.Tracing,
+            {Beamarium.ToolServer, Path.join(Path.dirname(path), "tools.sock")},
             {Beamarium.ProtocolServer, path}
           ]
       end

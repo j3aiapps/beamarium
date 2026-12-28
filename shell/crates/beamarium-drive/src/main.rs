@@ -213,7 +213,7 @@ fn run(socket: &Path, words: &[&str]) -> Result<(), String> {
             | "window-id" | "press" | "set-source" | "set-channel" | "frames" | "mark-paint"
             | "minimize" | "activate" | "click-tree" | "open" | "type" | "goto" | "keylat" | "move"
             | "point" | "lang" | "runtime" | "diagram" | "wheel" | "drag" | "replace" | "hotload"
-            | "nudge" | "pref" | "go" | "recent" | "location" | "trace",
+            | "nudge" | "pref" | "go" | "recent" | "location" | "trace" | "assistant",
             ..,
         ] => print(request(socket, &words.join(" "), REPLY_TIMEOUT)?),
         _ => Err(USAGE.into()),

@@ -9,10 +9,11 @@ use crate::runtime::diagram_tabs::{Kind, PAGE_SIZE};
 use crate::shortcuts::{
     AttachNode, BuildProject, ClearConsole, CompileFile, DetachNode, DiagramFit, DiagramFlip,
     DiagramZoomIn, DiagramZoomOut, DocsBack, EvaluateFile, EvaluateSelection, ExpandMacro,
-    InterruptEvaluation, RefreshProcesses, RunFailedTests, RunFileTests, RunTestAtCursor, RunTests,
-    RunTestsAgain, ShowConsole, ShowDocs, ShowProblems, ShowSupervisionTree, ShowTests, ShowTrace,
-    SortByMailbox, SortByMemory, SortByReductions, StartNode, StopAllTraces, StopNode, StopTests,
-    ToggleConsoleLanguage, ToggleDocsFollow, ToggleDocsPanel, ToggleDocsWindow, ToggleTrace,
+    InterruptEvaluation, NewChat, RefreshProcesses, RunFailedTests, RunFileTests, RunTestAtCursor,
+    RunTests, RunTestsAgain, ShowAssistant, ShowConsole, ShowDocs, ShowProblems,
+    ShowSupervisionTree, ShowTests, ShowTrace, SortByMailbox, SortByMemory, SortByReductions,
+    StartNode, StopAllTraces, StopAssistant, StopNode, StopTests, ToggleConsoleLanguage,
+    ToggleDocsFollow, ToggleDocsPanel, ToggleDocsWindow, ToggleTrace,
 };
 use crate::{BottomTab, RightPane, Workspace};
 
@@ -46,6 +47,9 @@ pub enum Target {
     TraceToggle,
     TraceStop,
     TraceTab,
+    Assistant,
+    AssistantNew,
+    AssistantStop,
 }
 
 macro_rules! targets {
@@ -113,6 +117,9 @@ targets! {
     ToggleTrace => Target::TraceToggle,
     StopAllTraces => Target::TraceStop,
     ShowTrace => Target::TraceTab,
+    ShowAssistant => Target::Assistant,
+    NewChat => Target::AssistantNew,
+    StopAssistant => Target::AssistantStop,
 }
 
 /// Whether the command's button shows right now.
@@ -136,6 +143,9 @@ pub fn available(target: Target, ws: &Workspace, cx: &App) -> bool {
         Target::TestsAgain => ws.tests.read(cx).ran(),
         Target::TestsStop => ws.tests.read(cx).running(),
         Target::TraceToggle | Target::TraceTab => true,
+        Target::Assistant => true,
+        Target::AssistantNew => !ws.assistant.read(cx).is_empty(),
+        Target::AssistantStop => ws.assistant.read(cx).busy(),
         Target::TraceStop => !ws.traces.read(cx).points().is_empty(),
     }
 }
@@ -150,7 +160,14 @@ fn run(target: Target, ws: &Entity<Workspace>, window: &mut Window, cx: &mut App
     };
     let docs = ws.read(cx).docs.clone();
     let console = ws.read(cx).console.clone();
+    let assistant = ws.read(cx).assistant.clone();
     match target {
+        Target::Assistant => {
+            ws.update(cx, |ws, cx| ws.show_right(RightPane::Assistant, cx));
+            return assistant.update(cx, |a, cx| a.focus(window, cx));
+        }
+        Target::AssistantNew => return assistant.update(cx, |a, cx| a.new_chat(window, cx)),
+        Target::AssistantStop => return assistant.update(cx, |a, cx| a.stop(cx)),
         Target::Console => {
             ws.update(cx, |ws, cx| ws.show_bottom(BottomTab::Console, cx));
             return console.update(cx, |c, cx| c.focus(window, cx));
@@ -199,7 +216,7 @@ fn run(target: Target, ws: &Entity<Workspace>, window: &mut Window, cx: &mut App
             return ws.update(cx, |ws, cx| {
                 let next = match ws.right {
                     RightPane::Docs => RightPane::Runtime,
-                    RightPane::Runtime => RightPane::Docs,
+                    RightPane::Runtime | RightPane::Assistant => RightPane::Docs,
                 };
                 ws.show_right(next, cx)
             });

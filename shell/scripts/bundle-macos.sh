@@ -19,6 +19,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/core"
 cp "$shell/target/release/beamarium" "$app/Contents/MacOS/beamarium"
 cp "$shell/crates/beamarium-app/assets/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 cp -R "$core/" "$app/Contents/Resources/core/"
+cp -R "$shell/../assistant" "$app/Contents/Resources/assistant"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
