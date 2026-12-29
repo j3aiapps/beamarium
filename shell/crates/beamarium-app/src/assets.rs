@@ -14,8 +14,29 @@ macro_rules! icons {
 }
 
 const ICONS: &[(&str, &[u8])] = icons![
-    "back", "dock", "elixir", "erlang", "file", "fit", "flip", "float", "folder", "follow",
-    "glass", "minus", "online", "plus", "refresh", "trace"
+    "back",
+    "check",
+    "case-sensitive",
+    "chevron-down",
+    "chevron-left",
+    "chevron-right",
+    "close",
+    "replace",
+    "dock",
+    "elixir",
+    "erlang",
+    "file",
+    "fit",
+    "flip",
+    "float",
+    "folder",
+    "follow",
+    "glass",
+    "minus",
+    "online",
+    "plus",
+    "refresh",
+    "trace"
 ];
 
 pub struct Assets;
