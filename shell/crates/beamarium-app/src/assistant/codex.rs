@@ -9,10 +9,10 @@ use std::ffi::OsString;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 
 use serde_json::{Value, json};
 
+use super::chatgpt;
 use super::session::{ABOUT, Event, Heard, LOOKS, Launch, Protocol};
 
 const ABOUT_CODEX: &str = "
@@ -50,39 +50,14 @@ const OFF: &[&str] = &[
 
 const PROFILE: &str = "beamarium";
 
-/// Makes the folder where Codex keeps the sign-in, for this user only.
+/// The name OpenAI gives this setup, in which Codex works under the user's ChatGPT plan.
+const PROVIDER: &str = "openai_chatgpt_plan";
+
+/// Makes the folder where Codex keeps its own files, for this user only.
 pub fn make_home(home: &Path) -> io::Result<()> {
     let mut dir = std::fs::DirBuilder::new();
     dir.recursive(true).mode(0o700).create(home)?;
     std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))
-}
-
-fn command(program: &Path, home: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .env("CODEX_HOME", home)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    command
-}
-
-/// Whether Codex has an account in this folder.
-pub fn signed_in(program: &Path, home: &Path) -> bool {
-    let status = command(program, home, &["login", "status"]).status();
-    home.is_dir() && status.is_ok_and(|s| s.success())
-}
-
-/// Opens the sign-in page in the browser. The program ends when the user is through.
-pub fn sign_in(program: &Path, home: &Path) -> io::Result<Child> {
-    make_home(home)?;
-    command(program, home, &["login"]).spawn()
-}
-
-pub fn sign_out(program: &Path, home: &Path) -> bool {
-    let status = command(program, home, &["logout"]).status();
-    status.is_ok_and(|s| s.success())
 }
 
 /// A string as TOML has it, whose escapes are the ones of JSON.
@@ -104,17 +79,33 @@ pub fn args(launch: &Launch) -> Vec<OsString> {
         .iter()
         .map(|dir| format!("{}=\"read\",", quoted(dir)))
         .collect();
+    // The commands of a chat never see the sign-in, wherever the app's data is.
+    let sign_in = launch.chatgpt.file.parent().unwrap_or(&launch.root);
+    let sign_in = sign_in.canonicalize().unwrap_or(sign_in.into());
     let looks: Vec<_> = LOOKS
         .iter()
         .map(|tool| format!("{tool}={{approval_mode=\"approve\"}}"))
         .collect();
+    // Codex runs the command for a token when it starts, and again when one is refused.
+    let provider = format!(
+        "model_providers.{PROVIDER}={{name=\"ChatGPT plan\",base_url={},wire_api=\"responses\",\
+         requires_openai_auth=false,supports_websockets=false,request_max_retries=2,\
+         stream_max_retries=2,auth={{command={},args=[\"--chatgpt-token\",{}],\
+         timeout_ms=45000,refresh_interval_ms=60000}}}}",
+        json!(launch.chatgpt.api()),
+        quoted(&launch.bridge),
+        quoted(&launch.chatgpt.file),
+    );
     let mut settings = vec![
+        format!("model_provider=\"{PROVIDER}\""),
+        provider,
         "approval_policy=\"on-request\"".to_string(),
         "approvals_reviewer=\"user\"".into(),
         format!("default_permissions=\"{PROFILE}\""),
         format!(
             "permissions.{PROFILE}={{filesystem={{\":minimal\"=\"read\",{readable}\
-             \":project_roots\"={{\".\"=\"read\"}}}},network={{enabled=false}}}}"
+             {}=\"deny\",\":project_roots\"={{\".\"=\"read\"}}}},network={{enabled=false}}}}",
+            quoted(sign_in),
         ),
         // The project's own Codex settings, hooks and rules stay out.
         format!(
@@ -144,6 +135,12 @@ pub fn args(launch: &Launch) -> Vec<OsString> {
     args
 }
 
+/// OpenAI did not take the token, although a fresh one was tried.
+pub const REFUSED: &str = "OpenAI did not accept the ChatGPT sign-in. Ask again. If it stays \
+so, sign out in Settings and continue with ChatGPT again.";
+const LIMIT: &str = "Your ChatGPT plan's limit, or the one you set for Beamarium, is reached. \
+[Manage usage](https://chatgpt.com/settings/usage)";
+
 /// How the answer to a question is put.
 enum Kind {
     Decision,
@@ -153,6 +150,7 @@ enum Kind {
 pub struct Codex {
     root: PathBuf,
     skills: Option<PathBuf>,
+    model: Option<String>,
     thread: Option<String>,
     turn: Option<String>,
     /// What was said before the conversation was ready.
@@ -168,6 +166,7 @@ impl Codex {
         Codex {
             root: launch.root.clone(),
             skills: launch.skills.as_ref().map(|dir| dir.join("skills")),
+            model: launch.chatgpt.status().model,
             thread: None,
             turn: None,
             waiting: Vec::new(),
@@ -210,42 +209,26 @@ impl Codex {
             return heard;
         }
         let result = &message["result"];
-        match id {
-            "account" if result["account"].is_null() && result["requiresOpenaiAuth"] == true => {
-                heard.events.push(Event::SignedOut);
-            }
-            "account" => heard.replies.push(json!({
-                "id": "thread",
-                "method": "thread/start",
-                "params": {
-                    "cwd": self.root,
-                    "approvalPolicy": "on-request",
-                    "approvalsReviewer": "user",
-                    "ephemeral": true,
-                    "developerInstructions": format!("{ABOUT}{ABOUT_CODEX}"),
-                },
-            })),
-            "thread" => {
-                // A version that does not know these limits would run without them.
-                let limited = result["approvalPolicy"] == "on-request"
-                    && result["approvalsReviewer"] == "user"
-                    && result["sandbox"] == json!({"type": "readOnly", "networkAccess": false})
-                    && result["activePermissionProfile"]["id"] == PROFILE;
-                let thread = result["thread"]["id"].as_str();
-                let Some(thread) = thread.filter(|_| limited) else {
-                    heard.events.push(Event::Closed {
-                        said: "This Codex does not keep to the limits Beamarium sets, so it was \
+        if id == "thread" {
+            // A version that does not know these limits would run without them.
+            let limited = result["approvalPolicy"] == "on-request"
+                && result["approvalsReviewer"] == "user"
+                && result["sandbox"] == json!({"type": "readOnly", "networkAccess": false})
+                && result["activePermissionProfile"]["id"] == PROFILE
+                && result["modelProvider"] == PROVIDER;
+            let thread = result["thread"]["id"].as_str();
+            let Some(thread) = thread.filter(|_| limited) else {
+                heard.events.push(Event::Closed {
+                    said: "This Codex does not keep to the limits Beamarium sets, so it was \
                                not used. Update Codex."
-                            .into(),
-                    });
-                    return heard;
-                };
-                self.thread = Some(thread.into());
-                for text in std::mem::take(&mut self.waiting) {
-                    heard.replies.push(self.start_turn(thread, &text));
-                }
+                        .into(),
+                });
+                return heard;
+            };
+            self.thread = Some(thread.into());
+            for text in std::mem::take(&mut self.waiting) {
+                heard.replies.push(self.start_turn(thread, &text));
             }
-            _ => {}
         }
         heard
     }
@@ -310,11 +293,9 @@ impl Codex {
                         "params": {"threadId": self.thread},
                     }));
                 }
-                heard.events.push(Event::Done {
-                    error: (turn["status"] == "failed").then(|| {
-                        let why = turn["error"]["message"].as_str();
-                        why.unwrap_or_default().to_string()
-                    }),
+                heard.events.push(match turn["status"] == "failed" {
+                    true => refusal(&turn["error"]),
+                    false => Event::Done { error: None },
                 });
             }
             _ => {}
@@ -412,8 +393,8 @@ impl Codex {
 impl Protocol for Codex {
     fn open(&mut self) -> Vec<Value> {
         let client = json!({
-            "name": "beamarium",
-            "title": "Beamarium",
+            "name": chatgpt::APP,
+            "title": chatgpt::APP,
             "version": env!("CARGO_PKG_VERSION"),
         });
         let start = json!({"clientInfo": client, "capabilities": {"experimentalApi": true}});
@@ -426,7 +407,18 @@ impl Protocol for Codex {
             messages
                 .push(json!({"id": "skills", "method": "skills/extraRoots/set", "params": roots}));
         }
-        messages.push(json!({"id": "account", "method": "account/read", "params": {}}));
+        messages.push(json!({
+            "id": "thread",
+            "method": "thread/start",
+            "params": {
+                "cwd": self.root,
+                "model": self.model,
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "user",
+                "ephemeral": true,
+                "developerInstructions": format!("{ABOUT}{ABOUT_CODEX}"),
+            },
+        }));
         messages
     }
 
@@ -484,6 +476,26 @@ fn script(line: &str) -> Option<String> {
     (known && (flag == "-c" || flag == "-lc")).then_some(script)
 }
 
+/// Why a turn failed.
+fn refusal(error: &Value) -> Event {
+    let kinds = error["codexErrorInfo"].as_object();
+    let kind = kinds.and_then(|kinds| kinds.values().next());
+    let why = error["message"].as_str().unwrap_or_default();
+    // What this program said when Codex ran it for a token.
+    let token = why
+        .strip_prefix("provider auth command")
+        .and_then(|why| why.split_once("beamarium: "));
+    let error = match (token, kind.and_then(|kind| kind["httpStatusCode"].as_u64())) {
+        (Some((_, why)), _) if why.trim() == chatgpt::SIGNED_OUT => return Event::SignedOut,
+        (Some((_, why)), _) => why.trim(),
+        (_, Some(401)) => REFUSED,
+        (_, Some(429)) => LIMIT,
+        _ => why,
+    };
+    let error = Some(error.to_string());
+    Event::Done { error }
+}
+
 /// Why a finished call did not work, if it did not.
 fn failure(item: &Value) -> Option<String> {
     if item["status"] == "completed" && matches!(item["exitCode"].as_i64(), None | Some(0)) {
@@ -523,6 +535,7 @@ mod tests {
             "approvalsReviewer": "user",
             "sandbox": {"type": "readOnly", "networkAccess": false},
             "activePermissionProfile": {"id": "beamarium"},
+            "modelProvider": "openai_chatgpt_plan",
         });
         for (key, value) in changed.as_object().unwrap() {
             result[key] = value.clone();
@@ -540,23 +553,10 @@ mod tests {
     fn what_is_said_waits_for_the_conversation() {
         let mut codex = codex();
         assert!(codex.say("hi").is_empty());
-        let signed_in = json!({"id": "account", "result": {
-            "account": {"type": "chatgpt"}, "requiresOpenaiAuth": true,
-        }});
-        let start = hear(&mut codex, signed_in).replies;
-        assert_eq!(start[0]["method"], "thread/start");
+        assert_eq!(codex.open().last().unwrap()["method"], "thread/start");
         let turn = hear(&mut codex, thread(json!({}))).replies;
         assert_eq!(turn[0]["params"]["input"][0]["text"], "hi");
         assert_eq!(codex.say("more")[0]["params"]["threadId"], "t");
-    }
-
-    #[test]
-    fn without_an_account_no_conversation_starts() {
-        let mut codex = codex();
-        let result = json!({"account": null, "requiresOpenaiAuth": true});
-        let heard = hear(&mut codex, json!({"id": "account", "result": result}));
-        assert_eq!(heard.events, [Event::SignedOut]);
-        assert!(heard.replies.is_empty());
     }
 
     #[test]
@@ -567,6 +567,7 @@ mod tests {
             json!({"sandbox": {"type": "dangerFullAccess"}}),
             json!({"sandbox": {"type": "readOnly", "networkAccess": true}}),
             json!({"activePermissionProfile": null}),
+            json!({"modelProvider": "openai"}),
         ] {
             let mut codex = codex();
             codex.say("hi");
@@ -730,6 +731,28 @@ mod tests {
         );
         let error = Some("You hit your limit".to_string());
         assert_eq!(heard.events, [Event::Done { error }]);
+
+        for (status, says) in [(401, REFUSED), (429, LIMIT)] {
+            let info = json!({"responseTooManyFailedAttempts": {"httpStatusCode": status}});
+            let error = json!({"message": "x", "codexErrorInfo": info});
+            let turn = json!({"status": "failed", "error": error});
+            let turn = json!({"method": "turn/completed", "params": {"turn": turn}});
+            let error = Some(says.to_string());
+            assert_eq!(hear(&mut codex, turn).events, [Event::Done { error }]);
+        }
+        let offline = Some("OpenAI could not be reached: x".to_string());
+        for (said, event) in [
+            (chatgpt::SIGNED_OUT, Event::SignedOut),
+            (
+                "OpenAI could not be reached: x",
+                Event::Done { error: offline },
+            ),
+        ] {
+            let why = format!("provider auth command `/b` exited with status 1: beamarium: {said}");
+            let turn = json!({"status": "failed", "error": {"message": why}});
+            let turn = json!({"method": "turn/completed", "params": {"turn": turn}});
+            assert_eq!(hear(&mut codex, turn).events, [event]);
+        }
     }
 
     #[test]
@@ -743,6 +766,7 @@ mod tests {
         for needed in [
             "approval_policy=\"on-request\"",
             "approvals_reviewer=\"user\"",
+            "model_provider=\"openai_chatgpt_plan\"",
             "default_permissions=\"beamarium\"",
             "projects={\"/p \\\"q\\\"\"={trust_level=\"untrusted\"}}",
             "features.hooks=false",

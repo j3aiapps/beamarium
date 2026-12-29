@@ -18,7 +18,7 @@ use serde_json::json;
 
 use crate::Workspace;
 use crate::appearance::Prefs;
-use crate::assistant::{Account, install_page, installed};
+use crate::assistant::{Assistant, SignIn, chatgpt, install_page, installed};
 
 /// Editor fonts offered first when installed, ZParen's list. Fonts with ligatures come
 /// with their Nerd Font builds, which install under other family names. Any installed
@@ -571,45 +571,60 @@ fn assistant_rows(ws: &Workspace, cx: &mut Context<Workspace>) -> Vec<Div> {
         ),
         (Engine::Codex, true) => {
             let assistant = ws.assistant.clone();
-            if assistant.read(cx).account() == Account::Unknown {
-                assistant.update(cx, |a, cx| a.check_account(cx));
-            }
             let button = |id: &'static str, label: &'static str| {
                 Button::new(id).label(label).xsmall().outline()
             };
-            let (about, control) = match assistant.read(cx).account() {
-                Account::Unknown | Account::Checking => ("Checking the sign-in…", None),
-                Account::In => (
-                    "Signed in.",
-                    Some(button("codex-out", "Sign out").on_click(move |_, _, cx| {
-                        assistant.update(cx, |a, cx| a.sign_out(cx))
-                    })),
-                ),
-                Account::Waiting => (
-                    "Sign in on the page that opened in your browser.",
-                    Some(button("codex-cancel", "Cancel").on_click(move |_, _, cx| {
-                        assistant.update(cx, |a, cx| a.cancel_sign_in(cx))
-                    })),
-                ),
-                account => (
-                    match account {
-                        Account::NotFinished => "The sign-in did not finish. Try again.",
-                        _ => {
-                            "Uses your ChatGPT subscription. Beamarium has a sign-in of its own, so \
-                             your other Codex settings stay out of it."
-                        }
-                    },
-                    Some(
-                        button("codex-in", "Sign in with ChatGPT").on_click(move |_, _, cx| {
-                            assistant.update(cx, |a, cx| a.sign_in(cx))
-                        }),
-                    ),
-                ),
+            let act = |button: Button, act: fn(&mut Assistant, &mut Context<Assistant>)| {
+                let assistant = assistant.clone();
+                button.on_click(move |_, _, cx| assistant.update(cx, act))
             };
-            ws.region("settings_codex_account").child(row(
-                "ChatGPT account",
-                Some(about),
-                div().children(control),
+            let continues = || {
+                act(button("chatgpt-in", "Continue with ChatGPT"), |a, cx| {
+                    a.sign_in(false, cx)
+                })
+            };
+            let (saved, sign_in) = assistant.read(cx).chatgpt();
+            let mut buttons = Vec::new();
+            let about = match sign_in {
+                SignIn::Waiting => {
+                    buttons.push(act(button("chatgpt-cancel", "Cancel"), |a, cx| {
+                        a.cancel_sign_in(cx)
+                    }));
+                    "Sign in on the page that opened in your browser.".to_string()
+                }
+                SignIn::Leaving => "Signing out…".into(),
+                said if saved.signed_in => {
+                    buttons.push(
+                        button("chatgpt-usage", "Manage usage")
+                            .on_click(|_, _, cx| cx.open_url(chatgpt::USAGE)),
+                    );
+                    buttons.push(act(button("chatgpt-out", "Sign out"), |a, cx| a.sign_out(cx)));
+                    match (said, &saved.email) {
+                        (SignIn::Said(why), _) => why.clone(),
+                        (_, Some(email)) => format!("Using the ChatGPT plan of {email}."),
+                        (_, None) => "Using your ChatGPT plan.".into(),
+                    }
+                }
+                said => {
+                    buttons.push(continues());
+                    if saved.known {
+                        buttons.push(act(
+                            button("chatgpt-another", "Use another account"),
+                            |a, cx| a.sign_in(true, cx),
+                        ));
+                    }
+                    match said {
+                        SignIn::Said(why) => why.clone(),
+                        _ => "Codex works here with your ChatGPT plan, so you need no API key. You \
+                              can see and limit what it uses in ChatGPT's settings."
+                            .into(),
+                    }
+                }
+            };
+            ws.region("settings_codex_account").child(hint_row(
+                "ChatGPT plan",
+                Some(about.into()),
+                div().flex().gap_1().children(buttons),
                 cx,
             ))
         }

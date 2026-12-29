@@ -1611,10 +1611,18 @@ fn adopt_login_path() {
 fn main() {
     // Claude Code runs this form of the program to reach the core's tools.
     let mut args = std::env::args_os().skip(1);
-    if let (Some("--tools"), Some(socket)) =
-        (args.next().as_deref().and_then(|a| a.to_str()), args.next())
-    {
-        if let Err(e) = assistant::bridge::run(Path::new(&socket)) {
+    let done = match (args.next().as_deref().and_then(|a| a.to_str()), args.next()) {
+        (Some("--tools"), Some(socket)) => {
+            Some(assistant::bridge::run(Path::new(&socket)).map_err(|e| e.to_string()))
+        }
+        // Codex runs this one for the user's ChatGPT token.
+        (Some("--chatgpt-token"), Some(file)) => {
+            Some(assistant::chatgpt::print_token(Path::new(&file)).map_err(|e| e.to_string()))
+        }
+        _ => None,
+    };
+    if let Some(done) = done {
+        if let Err(e) = done {
             eprintln!("beamarium: {e}");
             std::process::exit(1);
         }

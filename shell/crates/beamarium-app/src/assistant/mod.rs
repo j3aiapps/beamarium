@@ -5,15 +5,15 @@
 mod allowed;
 pub mod bridge;
 mod chat;
+pub mod chatgpt;
 mod claude;
 mod codex;
 mod session;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use beamarium_app::core_client::CoreClient;
 use beamarium_app::preferences::Engine;
@@ -47,17 +47,16 @@ pub fn installed(engine: Engine) -> bool {
     session::find(engine).is_some()
 }
 
-/// Codex's sign-in for Beamarium.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Account {
-    Unknown,
-    Checking,
-    Out,
-    /// The sign-in page is open in the browser.
+/// Where a sign-in with ChatGPT is, besides what is saved of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum SignIn {
+    #[default]
+    Idle,
+    /// The page is open in the browser.
     Waiting,
-    /// The sign-in ended without an account.
-    NotFinished,
-    In,
+    Leaving,
+    /// How the last one ended, when that needs saying.
+    Said(String),
 }
 
 /// The most problems a message tells the assistant about, and the most selected text.
@@ -78,8 +77,11 @@ pub struct Assistant {
     /// Codex's folder in the app's data.
     codex_home: PathBuf,
     claude_helpers: PathBuf,
-    account: Account,
-    sign_in: Option<Child>,
+    chatgpt: chatgpt::Store,
+    account: chatgpt::Status,
+    sign_in: SignIn,
+    /// Ends the wait for the browser.
+    stop_waiting: Arc<AtomicBool>,
     /// What Settings says. A chat keeps the engine it began with.
     chosen: Engine,
     chat: Chat,
@@ -123,11 +125,14 @@ impl Assistant {
         );
         let skills = session::skills();
         let chosen = Prefs::get(cx).assistant.engine;
+        let chatgpt = chatgpt::Store::new(data_dir.join("chatgpt/account.json"));
         Assistant {
             codex_home: data_dir.join("codex"),
             claude_helpers: data_dir.join("claude.json"),
-            account: Account::Unknown,
-            sign_in: None,
+            account: chatgpt.status(),
+            chatgpt,
+            sign_in: SignIn::Idle,
+            stop_waiting: Arc::default(),
             chosen,
             allowed: Allowed::load(data_dir.join("assistant.json"), &root),
             listing: false,
@@ -159,6 +164,7 @@ impl Assistant {
             return;
         }
         self.chosen = chosen;
+        self.read_account();
         if self.is_empty() {
             self.chat.engine = chosen;
         } else if chosen != self.chat.engine {
@@ -169,89 +175,119 @@ impl Assistant {
         cx.notify();
     }
 
-    pub fn account(&self) -> Account {
-        self.account
+    /// What is saved of the sign-in with ChatGPT, and where one under way is.
+    pub fn chatgpt(&self) -> (&chatgpt::Status, &SignIn) {
+        (&self.account, &self.sign_in)
     }
 
-    /// Asks Codex whether it is signed in, off the UI thread.
-    pub fn check_account(&mut self, cx: &mut Context<Self>) {
-        let Some(program) = session::find(Engine::Codex) else {
-            return;
+    /// Another window of the app may have signed in or out.
+    pub fn read_account(&mut self) {
+        self.account = self.chatgpt.status();
+    }
+
+    pub fn sign_in(&mut self, another: bool, cx: &mut Context<Self>) {
+        self.stop_sign_in();
+        self.read_account();
+        if self.account.signed_in {
+            return cx.notify();
+        }
+        let attempt = match chatgpt::Attempt::new(&self.chatgpt, another) {
+            Ok(attempt) => attempt,
+            Err(e) => {
+                self.sign_in = SignIn::Said(format!("The sign-in could not start: {e}"));
+                return cx.notify();
+            }
         };
-        let home = self.codex_home.clone();
-        self.account = Account::Checking;
+        match chatgpt::stand_in() {
+            // A test plays the browser.
+            Some(_) => eprintln!("sign-in page: {}", attempt.page),
+            None => cx.open_url(&attempt.page),
+        }
+        self.sign_in = SignIn::Waiting;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stop_waiting = stop.clone();
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let status = cx.background_spawn(async move { codex::signed_in(&program, &home) });
-            let signed_in = status.await;
+            let waited = stop.clone();
+            let done = cx.background_spawn(async move { attempt.finish(&waited) });
+            let done = done.await;
             let _ = this.update(cx, |panel, cx| {
-                if panel.account == Account::Checking {
-                    panel.account = if signed_in { Account::In } else { Account::Out };
-                    cx.notify();
+                panel.read_account();
+                // A cancelled one has no say over the one that came after it.
+                if !stop.load(Ordering::Relaxed) {
+                    panel.sign_in = match done {
+                        Ok(()) => SignIn::Idle,
+                        Err(why) => SignIn::Said(why.to_string()),
+                    };
                 }
+                cx.notify();
             });
         })
         .detach();
     }
 
-    pub fn sign_in(&mut self, cx: &mut Context<Self>) {
-        self.stop_sign_in();
-        let started = session::find(Engine::Codex)
-            .and_then(|program| codex::sign_in(&program, &self.codex_home).ok());
-        self.account = match started.is_some() {
-            true => Account::Waiting,
-            false => Account::NotFinished,
-        };
-        self.sign_in = started;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            loop {
-                let pause = cx.background_executor().timer(Duration::from_millis(300));
-                pause.await;
-                let waits = this.update(cx, |panel, cx| {
-                    let Some(child) = &mut panel.sign_in else {
-                        return false;
-                    };
-                    let Ok(None) = child.try_wait() else {
-                        let ok = matches!(child.wait(), Ok(status) if status.success());
-                        panel.sign_in = None;
-                        panel.account = if ok {
-                            Account::In
-                        } else {
-                            Account::NotFinished
-                        };
-                        cx.notify();
-                        return false;
-                    };
-                    true
-                });
-                if !matches!(waits, Ok(true)) {
-                    return;
-                }
-            }
-        })
-        .detach();
-    }
-
     fn stop_sign_in(&mut self) {
-        if let Some(mut child) = self.sign_in.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.stop_waiting.store(true, Ordering::Relaxed);
     }
 
     pub fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
         self.stop_sign_in();
-        self.account = Account::Out;
+        self.sign_in = SignIn::Idle;
         cx.notify();
     }
 
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
-        let Some(program) = session::find(Engine::Codex) else {
-            return;
-        };
-        if codex::sign_out(&program, &self.codex_home) {
-            self.account = Account::Out;
+        if self.chat.engine == Engine::Codex && self.session.take().is_some() {
+            self.generation += 1;
+            if self.chat.busy {
+                self.chat.apply(Event::SignedOut);
+            }
         }
+        self.sign_in = SignIn::Leaving;
+        cx.notify();
+        let store = self.chatgpt.clone();
+        cx.spawn(async move |this, cx| {
+            let done = cx.background_spawn(async move { store.sign_out() }).await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.read_account();
+                panel.sign_in = match done {
+                    Ok(true) => SignIn::Idle,
+                    Ok(false) => SignIn::Said(
+                        "Signed out on this Mac, but OpenAI did not confirm it. To be sure, \
+                         disconnect Beamarium in ChatGPT's settings."
+                            .into(),
+                    ),
+                    Err(e) => SignIn::Said(format!("The sign-out failed: {e}")),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks OpenAI for a new token after it refused one, which tells whether the user has
+    /// to sign in again.
+    fn check_account(&mut self, cx: &mut Context<Self>) {
+        let store = self.chatgpt.clone();
+        cx.spawn(async move |this, cx| {
+            let renewed = cx.background_spawn(async move { store.token(true).map(|_| ()) });
+            let renewed = renewed.await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.read_account();
+                if renewed == Err(chatgpt::Failure::SignedOut) {
+                    panel.session = None;
+                    panel.generation += 1;
+                    panel.chat.apply(Event::SignedOut);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn welcomed(&mut self, cx: &mut Context<Self>) {
+        let _ = self.chatgpt.welcomed();
+        self.read_account();
         cx.notify();
     }
 
@@ -281,6 +317,17 @@ impl Assistant {
         let Some(program) = session::find(self.chat.engine) else {
             return cx.notify();
         };
+        self.read_account();
+        if self.chat.engine == Engine::Codex && !self.account.signed_in {
+            self.session = None;
+            self.generation += 1;
+            self.chat.said(&text);
+            self.chat.apply(Event::SignedOut);
+            // Kept, without the line break of the Return key, to send after the sign-in.
+            self.input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+            return cx.notify();
+        }
         if self.session.is_none()
             && let Err(e) = self.start(program, cx)
         {
@@ -304,6 +351,7 @@ impl Assistant {
             engine: self.chat.engine,
             codex_home: self.codex_home.clone(),
             claude_helpers: self.claude_helpers.clone(),
+            chatgpt: self.chatgpt.clone(),
             program,
             root: self.root.clone(),
             env: self.env.clone(),
@@ -343,7 +391,10 @@ impl Assistant {
             self.generation += 1;
         }
         if event == Event::SignedOut {
-            self.account = Account::Out;
+            self.read_account();
+        }
+        if matches!(&event, Event::Done { error: Some(why) } if why == codex::REFUSED) {
+            self.check_account(cx);
         }
         let asked = match &event {
             Event::Ask { id, .. } => Some(id.clone()),
@@ -517,7 +568,7 @@ impl Assistant {
         });
         json!({
             "engine": self.chat.engine,
-            "account": format!("{:?}", self.account),
+            "account": format!("{:?} {:?}", self.account, self.sign_in),
             "busy": self.chat.busy,
             "asking": self.asking(),
             "live": self.chat.live,
@@ -543,12 +594,9 @@ impl Assistant {
         }
     }
 
-    fn intro(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn intro(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let engine = self.chat.engine;
         let missing = session::find(engine).is_none();
-        if engine == Engine::Codex && self.account == Account::Unknown {
-            self.check_account(cx);
-        }
         let theme = cx.theme().clone();
         let muted = |text: &str| {
             div()
@@ -593,7 +641,13 @@ impl Assistant {
         let link = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
-                .text_color(theme.link)
+                .self_start()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .hover(|d| d.bg(theme.accent))
                 .cursor_pointer()
                 .child(label)
         };
@@ -609,21 +663,31 @@ impl Assistant {
                 ),
             )
         } else if engine == Engine::Codex {
-            match self.account {
-                Account::Out | Account::NotFinished => Some(
-                    boxed("Codex needs a sign-in for Beamarium.".into()).child(
-                        link("assistant-sign-in", "Sign in with ChatGPT")
-                            .on_click(cx.listener(|panel, _, _, cx| panel.sign_in(cx))),
-                    ),
-                ),
-                Account::Waiting => Some(
-                    boxed("Sign in on the page that opened in your browser.".into()).child(
-                        link("assistant-sign-in-cancel", "Cancel")
-                            .on_click(cx.listener(|panel, _, _, cx| panel.cancel_sign_in(cx))),
-                    ),
-                ),
-                Account::Unknown | Account::Checking | Account::In => None,
-            }
+            let signing = match &self.sign_in {
+                SignIn::Waiting => Some((
+                    "Sign in on the page that opened in your browser.".to_string(),
+                    link("assistant-sign-in-cancel", "Cancel")
+                        .on_click(cx.listener(|panel, _, _, cx| panel.cancel_sign_in(cx))),
+                )),
+                SignIn::Leaving => None,
+                _ if self.account.signed_in && self.account.welcomed => None,
+                _ if self.account.signed_in => Some((
+                    "You're using your ChatGPT plan. What the assistant does here counts toward \
+                     your plan's usage. You can see and limit it in ChatGPT's settings."
+                        .to_string(),
+                    link("assistant-welcomed", "Got it")
+                        .on_click(cx.listener(|panel, _, _, cx| panel.welcomed(cx))),
+                )),
+                said => Some((
+                    match said {
+                        SignIn::Said(why) => why.clone(),
+                        _ => "Codex works here with your ChatGPT plan.".into(),
+                    },
+                    link("assistant-sign-in", "Continue with ChatGPT")
+                        .on_click(cx.listener(|panel, _, _, cx| panel.sign_in(false, cx))),
+                )),
+            };
+            signing.map(|(text, act)| boxed(text).child(act))
         } else {
             None
         };
@@ -899,6 +963,7 @@ impl Render for Assistant {
         });
         let question = question.map(|call| self.question(call, cx));
         let intro = self.is_empty().then(|| self.intro(cx));
+        let on_plan = self.chat.engine == Engine::Codex && self.account.signed_in;
         div()
             .size_full()
             .min_h_0()
@@ -927,6 +992,24 @@ impl Render for Assistant {
             )
             .children(question)
             .child(Textarea::new(&self.input))
+            .when(on_plan, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Using ChatGPT plan")
+                        .child(
+                            div()
+                                .id("assistant-usage")
+                                .text_color(theme.link)
+                                .cursor_pointer()
+                                .child("Manage usage")
+                                .on_click(|_, _, cx| cx.open_url(chatgpt::USAGE)),
+                        ),
+                )
+            })
     }
 }
 

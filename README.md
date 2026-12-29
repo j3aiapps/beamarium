@@ -11,7 +11,7 @@ It is early software. Version 0.1.0 is the first release.
 - **Hot-load on save.** The project compiles in a separate process, and only a successful build loads into the running node. A compile error leaves the node as it was.
 - **See the runtime.** A process list with details, a cluster map, a supervision tree, and a graph of one process's links and monitors.
 - **Trace.** Trace a function from the editor gutter, and see its calls as a list or a sequence diagram.
-- **Ask.** An assistant that runs your own [Claude Code](https://code.claude.com/docs) or [Codex](https://developers.openai.com/codex/cli) on the project, as you choose in Settings, with skills for Elixir and Erlang and tools that see the running node. It reads freely, and asks before each edit, command, or evaluation, unless you always allow that kind in the project.
+- **Ask.** An assistant that runs your own [Claude Code](https://code.claude.com/docs) or [Codex](https://developers.openai.com/codex/cli) on the project, as you choose in Settings, with skills for Elixir and Erlang and tools that see the running node. Codex works with your ChatGPT plan. It reads freely, and asks before each edit, command, or evaluation, unless you always allow that kind in the project.
 - **Evaluate.** A console for Elixir and Erlang on the project's node, which completes names from what is loaded there, macro expansion, and evaluation from the editor.
 - **Test.** Run ExUnit, EUnit, and Common Test. Failures are marked on the line where they happened.
 

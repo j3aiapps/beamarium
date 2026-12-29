@@ -32,6 +32,10 @@ serde_json.workspace = true
 futures = "0.3"
 libc = "0.2"
 shlex = "2"
+base64 = "0.22"
+ring = "0.17"
+ureq = "3"
+url = "2"
 objc2 = "0.6"
 raw-window-handle = "0.6"
 

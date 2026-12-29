@@ -59,8 +59,8 @@ pub struct Chat {
 
 const SIGN_IN: &str = "Claude Code is not signed in. Open a terminal, run `claude`, and sign \
 in there. Then ask again.";
-const SIGN_IN_CODEX: &str = "Codex is not signed in. Open Settings, choose Assistant, and sign \
-in with ChatGPT. Then ask again.";
+const SIGN_IN_CODEX: &str = "Codex is not signed in. Open Settings, choose Assistant, and \
+continue with ChatGPT. Then ask again.";
 
 impl Chat {
     pub fn said(&mut self, text: &str) {

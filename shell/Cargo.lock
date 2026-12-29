@@ -469,6 +469,7 @@ name = "beamarium-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "beamarium-buffers",
  "beamarium-diagrams",
  "beamarium-lsp",
@@ -483,6 +484,7 @@ dependencies = [
  "notify",
  "objc2 0.6.5",
  "raw-window-handle",
+ "ring",
  "serde",
  "serde_json",
  "shlex",
@@ -490,6 +492,8 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-erlang",
  "tree-sitter-heex",
+ "ureq",
+ "url",
 ]
 
 [[package]]

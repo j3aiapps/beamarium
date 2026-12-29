@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use beamarium_app::preferences::Engine;
 use serde_json::Value;
 
-use super::{claude, codex};
+use super::{chatgpt, claude, codex};
 
 /// The core's tools that only look, so they run without a question. The core's own list
 /// says which those are; one that is missing here just asks.
@@ -78,7 +78,7 @@ pub enum Event {
     AskOver { request: String },
     /// The turn ended.
     Done { error: Option<String> },
-    /// The program has no account to work under, so the conversation is over.
+    /// There is no account to work under, so the conversation is over.
     SignedOut,
     /// The program ended or cannot be used, with the last thing it said.
     Closed { said: String },
@@ -135,8 +135,9 @@ pub struct Launch {
     pub tools: PathBuf,
     /// Where Claude Code reads the user's commands for signing in.
     pub claude_helpers: PathBuf,
-    /// Codex's own folder for Beamarium, with its sign-in.
+    /// Codex's own folder for Beamarium.
     pub codex_home: PathBuf,
+    pub chatgpt: chatgpt::Store,
 }
 
 impl Launch {
@@ -335,6 +336,7 @@ pub mod tests {
             tools: "/tmp/x/tools.sock".into(),
             claude_helpers: root.join("claude.json"),
             codex_home: root.join("codex"),
+            chatgpt: chatgpt::Store::new(root.join("chatgpt/account.json")),
         }
     }
 
