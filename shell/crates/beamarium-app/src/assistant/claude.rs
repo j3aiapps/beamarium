@@ -1,6 +1,10 @@
 //! How the user's own Claude Code takes and gives JSON lines.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::io::{self, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -81,6 +85,61 @@ fn result_text(content: &Value) -> String {
         }
         _ => String::new(),
     }
+}
+
+/// What the user's own settings say about signing in: commands that fetch a key, and
+/// variables, which can name a key, a cloud provider or a proxy.
+#[derive(Debug, Default, PartialEq)]
+pub struct Account {
+    pub helpers: serde_json::Map<String, Value>,
+    pub env: BTreeMap<String, String>,
+}
+
+const HELPERS: &[&str] = &[
+    "apiKeyHelper",
+    "awsAuthRefresh",
+    "awsCredentialExport",
+    "gcpAuthRefresh",
+];
+
+/// `args` leaves the user's settings out, which would also leave out the ways to sign in
+/// that are set there. So those, and nothing else, are read here and passed on.
+pub fn account() -> Account {
+    let folder = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    let folder = folder.or_else(|| Some(std::env::home_dir()?.join(".claude")));
+    let text = folder.and_then(|dir| std::fs::read_to_string(dir.join("settings.json")).ok());
+    account_in(&text.unwrap_or_default())
+}
+
+fn account_in(settings: &str) -> Account {
+    let settings: Value = serde_json::from_str(settings).unwrap_or_default();
+    let helpers = HELPERS
+        .iter()
+        .filter(|key| settings[**key].is_string())
+        .map(|key| (key.to_string(), settings[*key].clone()))
+        .collect();
+    // A PATH there would hide the project's toolchain.
+    let env = settings["env"].as_object().into_iter().flatten();
+    let env = env.filter(|(name, _)| *name != "PATH");
+    let env = env
+        .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string())))
+        .collect();
+    Account { helpers, env }
+}
+
+/// Writes the commands where `--settings` reads them. They can hold a key, which the
+/// arguments of a program would show to everyone on this Mac.
+pub fn write_helpers(account: &Account, file: &Path) -> io::Result<()> {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    if account.helpers.is_empty() {
+        return Ok(());
+    }
+    let mut open = std::fs::OpenOptions::new();
+    let mut file = open.write(true).create_new(true).mode(0o600).open(file)?;
+    file.write_all(json!(account.helpers).to_string().as_bytes())
 }
 
 /// `--setting-sources` is empty because a project's settings, which come with any
@@ -211,6 +270,34 @@ mod tests {
         );
         assert!(parse("not json").is_empty());
         assert!(parse(r#"{"type":"something_new"}"#).is_empty());
+    }
+
+    #[test]
+    fn only_the_sign_in_is_taken_from_the_users_settings() {
+        let settings = json!({
+            "apiKeyHelper": "~/bin/key",
+            "env": {"CLAUDE_CODE_USE_BEDROCK": "1", "PATH": "/x"},
+            "permissions": {"allow": ["Bash(*)"], "defaultMode": "bypassPermissions"},
+            "hooks": {"PreToolUse": []},
+            "enabledPlugins": {"x": true},
+        });
+        let account = account_in(&settings.to_string());
+        assert_eq!(json!(account.helpers), json!({"apiKeyHelper": "~/bin/key"}));
+        assert_eq!(json!(account.env), json!({"CLAUDE_CODE_USE_BEDROCK": "1"}));
+        assert_eq!(account_in("{ nope"), Account::default());
+    }
+
+    #[test]
+    fn the_helpers_file_is_the_users_alone_and_goes_when_there_are_none() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("claude.json");
+        let account = account_in(r#"{"apiKeyHelper": "key"}"#);
+        write_helpers(&account, &file).unwrap();
+        write_helpers(&account, &file).unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        write_helpers(&Account::default(), &file).unwrap();
+        assert!(!file.exists());
     }
 
     #[test]

@@ -133,6 +133,8 @@ pub struct Launch {
     /// This program, which bridges to the core's tools at the socket.
     pub bridge: PathBuf,
     pub tools: PathBuf,
+    /// Where Claude Code reads the user's commands for signing in.
+    pub claude_helpers: PathBuf,
     /// Codex's own folder for Beamarium, with its sign-in.
     pub codex_home: PathBuf,
 }
@@ -166,11 +168,22 @@ impl Session {
     ) -> io::Result<Session> {
         let (args, protocol) = launch.engine();
         let mut command = Command::new(&launch.program);
-        command.args(args).envs(&launch.env);
-        if launch.engine == Engine::Codex {
-            codex::make_home(&launch.codex_home)?;
-            command.env("CODEX_HOME", &launch.codex_home);
+        command.args(args);
+        match launch.engine {
+            Engine::Claude => {
+                let account = claude::account();
+                claude::write_helpers(&account, &launch.claude_helpers)?;
+                if !account.helpers.is_empty() {
+                    command.arg("--settings").arg(&launch.claude_helpers);
+                }
+                command.envs(&account.env);
+            }
+            Engine::Codex => {
+                codex::make_home(&launch.codex_home)?;
+                command.env("CODEX_HOME", &launch.codex_home);
+            }
         }
+        command.envs(&launch.env);
         let mut child = command
             .current_dir(&launch.root)
             .stdin(Stdio::piped())
@@ -320,6 +333,7 @@ pub mod tests {
             skills: None,
             bridge: "/app/beamarium".into(),
             tools: "/tmp/x/tools.sock".into(),
+            claude_helpers: root.join("claude.json"),
             codex_home: root.join("codex"),
         }
     }

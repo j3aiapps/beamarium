@@ -77,6 +77,7 @@ pub struct Assistant {
     pub env: BTreeMap<String, String>,
     /// Codex's folder in the app's data.
     codex_home: PathBuf,
+    claude_helpers: PathBuf,
     account: Account,
     sign_in: Option<Child>,
     /// What Settings says. A chat keeps the engine it began with.
@@ -124,6 +125,7 @@ impl Assistant {
         let chosen = Prefs::get(cx).assistant.engine;
         Assistant {
             codex_home: data_dir.join("codex"),
+            claude_helpers: data_dir.join("claude.json"),
             account: Account::Unknown,
             sign_in: None,
             chosen,
@@ -301,6 +303,7 @@ impl Assistant {
         let launch = Launch {
             engine: self.chat.engine,
             codex_home: self.codex_home.clone(),
+            claude_helpers: self.claude_helpers.clone(),
             program,
             root: self.root.clone(),
             env: self.env.clone(),
