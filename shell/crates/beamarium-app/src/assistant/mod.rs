@@ -815,6 +815,7 @@ impl Assistant {
             "busy": self.chat.busy,
             "asking": self.asking(),
             "live": self.chat.live,
+            "thinking": self.chat.thinking,
             "always": self.allowed.rules,
             "listing": self.listing,
             "skills": self.skill_list.iter().map(|(name, _)| name).collect::<Vec<_>>(),
@@ -1139,6 +1140,7 @@ impl Render for Assistant {
         };
         let status = match (self.asking(), self.chat.busy) {
             (1.., _) => "Waiting for you",
+            (0, true) if self.chat.thinking => "Thinking…",
             (0, true) => "Working…",
             (0, false) => "",
         };

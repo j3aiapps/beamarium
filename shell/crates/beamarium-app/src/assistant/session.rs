@@ -67,6 +67,8 @@ pub struct Model {
 pub enum Event {
     /// What the engine offers.
     Models(Vec<Model>),
+    /// The model thinks before it goes on, which can take a local one minutes.
+    Thinking,
     /// More of the text being written.
     Delta(String),
     /// A finished piece of text. It takes the place of the deltas before it.

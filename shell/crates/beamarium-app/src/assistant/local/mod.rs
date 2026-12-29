@@ -26,6 +26,7 @@ pub const ARG: &str = "--local-agent";
 const ABOUT_LOCAL: &str = "
 - Use the tools to look and to act. Do not write a tool call or a file's new text as a reply.
 - Read a file before you edit it.
+- Only the IDE writes <ide> tags. Leave them out of your replies.
 - When the work is done, say what you did in a sentence or two.";
 
 /// The most replies in one turn, so a model that goes in circles ends.
@@ -307,18 +308,38 @@ impl<W: Write> Agent<W> {
         if !known {
             self.find().map_err(Halt::Failed)?;
         }
+        // Past turns are over, so their thinking only takes room.
+        for message in &mut self.history {
+            if let Some(message) = message.as_object_mut() {
+                THINKING.iter().for_each(|field| {
+                    message.remove(*field);
+                });
+            }
+        }
         self.history
             .push(json!({"role": "user", "content": self.with_skill(text)}));
         let node = tools::node_tools(&self.open.tools);
         let mut offered = tools::list();
         offered.extend(node.iter().cloned());
+        // An empty reply is often a slip that does not come twice.
+        let mut again = false;
         for _ in 0..STEPS {
-            let reply = self.reply(&offered)?;
+            let mut reply = self.reply(&offered)?;
+            reply.recover();
             let said = visible(&reply.text).trim().to_string();
             if !said.is_empty() {
                 self.event(Event::Text(said.clone()))?;
             }
             if reply.calls.is_empty() {
+                // One that was cut had no room left, and another slip is not likely.
+                let retry = said.is_empty()
+                    && match reply.cut {
+                        true => shrink(&mut self.history),
+                        false => !std::mem::replace(&mut again, true),
+                    };
+                if retry {
+                    continue;
+                }
                 if said.is_empty() {
                     return Err(Halt::Failed(match reply.cut {
                         true => NO_ROOM.into(),
@@ -349,8 +370,12 @@ impl<W: Write> Agent<W> {
                            "function": {"name": name, "arguments": arguments}})
                 })
                 .collect();
-            self.history
-                .push(json!({"role": "assistant", "content": said, "tool_calls": told}));
+            let mut message = json!({"role": "assistant", "content": said, "tool_calls": told});
+            // Without its thinking the model would make its plan anew at each step.
+            if let Some((field, thinking)) = reply.thinking {
+                message[field] = json!(thinking);
+            }
+            self.history.push(message);
             for (id, name, arguments) in calls {
                 let done = self.call(&id, &name, &arguments, &node)?;
                 self.result(&json!(id), &done);
@@ -477,12 +502,17 @@ impl<W: Write> Agent<W> {
                 .map(|()| String::new())
         });
         let mut reply = Reply::default();
-        let mut shown = 0;
+        let (mut shown, mut thinks) = (0, false);
         loop {
             match self.news()? {
                 News::Piece(_, piece) => {
                     reply.take(&piece);
                     let text = visible(&reply.text);
+                    let text = text.split(CALL).next().unwrap_or_default();
+                    if text.is_empty() && !thinks && reply.thinks() {
+                        thinks = true;
+                        self.event(Event::Thinking)?;
+                    }
                     if text.len() > shown {
                         let delta = text[shown..].to_string();
                         shown = text.len();
@@ -544,9 +574,14 @@ fn object(arguments: &str) -> Option<Value> {
         .filter(Value::is_object)
 }
 
+/// Where servers put a model's thinking: llama.cpp, LM Studio and vLLM, and Ollama.
+const THINKING: &[&str] = &["reasoning_content", "reasoning"];
+
 #[derive(Debug, Default)]
 struct Reply {
     text: String,
+    /// The thinking, with the name that this server has for it.
+    thinking: Option<(&'static str, String)>,
     /// Each call's name and arguments.
     calls: Vec<(String, String)>,
     /// The number the server gives each call.
@@ -555,12 +590,54 @@ struct Reply {
     cut: bool,
 }
 
+/// How many models write a call, which the server turns into one.
+const CALL: &str = "<tool_call>";
+const CALL_END: &str = "</tool_call>";
+
 impl Reply {
+    /// Finds the calls that the server missed at the end of the text or of the thinking.
+    /// Small models forget to end their thinking first.
+    fn recover(&mut self) {
+        if !self.calls.is_empty() {
+            return;
+        }
+        let thinking = self.thinking.as_mut().map(|(_, thinking)| thinking);
+        for text in [Some(&mut self.text), thinking].into_iter().flatten() {
+            while let Some(rest) = text.trim_end().strip_suffix(CALL_END) {
+                let Some((before, call)) = rest.rsplit_once(CALL) else {
+                    break;
+                };
+                let call: Value = serde_json::from_str(call.trim()).unwrap_or_default();
+                let Some(name) = call["name"].as_str() else {
+                    break;
+                };
+                let arguments = call["arguments"].to_string();
+                self.calls.insert(0, (name.into(), arguments));
+                *text = before.trim_end().into();
+            }
+            if !self.calls.is_empty() {
+                return;
+            }
+        }
+    }
+
+    fn thinks(&self) -> bool {
+        self.thinking.is_some() || self.text.trim_start().starts_with("<think>")
+    }
+
     fn take(&mut self, piece: &Value) {
         let choice = &piece["choices"][0];
         self.cut |= choice["finish_reason"] == "length";
         let delta = &choice["delta"];
         self.text += delta["content"].as_str().unwrap_or_default();
+        for field in THINKING {
+            // vLLM may send it under both names.
+            let known = self.thinking.as_ref().is_none_or(|(name, _)| name == field);
+            if let Some(more) = delta[field].as_str().filter(|t| known && !t.is_empty()) {
+                let (_, all) = self.thinking.get_or_insert((field, String::new()));
+                *all += more;
+            }
+        }
         for part in delta["tool_calls"].as_array().into_iter().flatten() {
             let (number, function) = (&part["index"], &part["function"]);
             let name = function["name"].as_str().unwrap_or_default();
@@ -638,6 +715,29 @@ mod tests {
             ));
         }
         assert_eq!(reply.calls.len(), 2);
+    }
+
+    #[test]
+    fn a_call_that_the_server_missed_is_found_at_the_end_only() {
+        let call = |name: &str| {
+            format!("<tool_call>\n{{\"name\": \"{name}\", \"arguments\": {{}}}}\n</tool_call>\n")
+        };
+        let calls = |text: &str, thinking: &str| {
+            let mut reply = Reply {
+                text: text.into(),
+                thinking: Some(("reasoning", thinking.into())),
+                ..Reply::default()
+            };
+            reply.recover();
+            let names: Vec<_> = reply.calls.into_iter().map(|(name, _)| name).collect();
+            (names.join(" "), reply.text, reply.thinking.unwrap().1)
+        };
+        let found = calls("", &format!("I look. {}{}", call("Read"), call("List")));
+        assert_eq!(found, ("Read List".into(), "".into(), "I look.".into()));
+        let found = calls(&format!("So: {}", call("Read")), "");
+        assert_eq!(found, ("Read".into(), "So:".into(), "".into()));
+        assert_eq!(calls("", &format!("{} or not", call("Read"))).0, "");
+        assert_eq!(calls("<tool_call>x</tool_call>", "").0, "");
     }
 
     #[test]
@@ -771,7 +871,10 @@ mod tests {
         std::fs::write(root.join("a"), "one\n").unwrap();
         let edit = json!({"file_path": "a", "old_string": "one", "new_string": "two"});
         let (address, asked) = plays(vec![
-            calls("Read", json!({"file_path": "a"})),
+            calls("Read", json!({"file_path": "a"})).map(|mut delta| {
+                delta["reasoning_content"] = json!("a plan");
+                delta
+            }),
             calls("Edit", edit.clone()),
             calls("Edit", edit),
             Ok(json!({"content": "Done."})),
@@ -782,6 +885,7 @@ mod tests {
         };
         assert_eq!(models.len(), 1);
         panel.tell(Input::Say("go".into()));
+        assert_eq!(panel.next(), Event::Thinking);
         assert!(matches!(panel.next(), Event::Tool { name, .. } if name == "Read"));
         assert!(matches!(panel.next(), Event::ToolDone { error: None, .. }));
         for allow in [false, true] {
@@ -802,6 +906,7 @@ mod tests {
         let asked = asked.lock().unwrap();
         let last = asked.last().unwrap();
         assert_eq!(last["model"], "m1");
+        assert_eq!(last["messages"][2]["reasoning_content"], "a plan");
         let results: Vec<_> = last["messages"]
             .as_array()
             .unwrap()

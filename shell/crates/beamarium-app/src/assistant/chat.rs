@@ -53,6 +53,8 @@ pub struct Chat {
     pub live: String,
     /// A turn is running.
     pub busy: bool,
+    /// The model thinks, and nothing else of it is to be seen.
+    pub thinking: bool,
     /// The user stopped the turn.
     pub stopping: bool,
 }
@@ -74,8 +76,9 @@ impl Chat {
 
     /// Takes in one event. Returns the files it changed.
     pub fn apply(&mut self, event: Event) -> Vec<PathBuf> {
+        self.thinking = event == Event::Thinking;
         match event {
-            Event::Models(_) => {}
+            Event::Models(_) | Event::Thinking => {}
             Event::Delta(text) => self.live.push_str(&text),
             Event::Text(text) => {
                 self.live.clear();
