@@ -11,6 +11,7 @@ use gpui::{
     px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::Input;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _};
@@ -542,7 +543,8 @@ fn assistant_rows(ws: &Workspace, cx: &mut Context<Workspace>) -> Vec<Div> {
         .flex()
         .gap_1()
         .child(choice("engine-claude", Engine::Claude))
-        .child(choice("engine-codex", Engine::Codex));
+        .child(choice("engine-codex", Engine::Codex))
+        .child(choice("engine-local", Engine::Local));
     let install = |id: &'static str, engine: Engine| {
         Button::new(id)
             .label("How to install it")
@@ -552,10 +554,14 @@ fn assistant_rows(ws: &Workspace, cx: &mut Context<Workspace>) -> Vec<Div> {
     };
     let mut rows = vec![ws.region("settings_engine").child(row(
         "Runs on",
-        Some("The program and the subscription behind the assistant. A chat keeps the one it began with."),
+        Some("What works behind the assistant. A chat keeps the one it began with."),
         engines,
         cx,
     ))];
+    if chosen == Engine::Local {
+        rows.extend(local_rows(ws, cx));
+        return rows;
+    }
     rows.push(match (chosen, installed(chosen)) {
         (engine, false) => row(
             engine.name(),
@@ -569,6 +575,7 @@ fn assistant_rows(ws: &Workspace, cx: &mut Context<Workspace>) -> Vec<Div> {
             div(),
             cx,
         ),
+        (Engine::Local, true) => unreachable!("it has its own rows"),
         (Engine::Codex, true) => {
             let assistant = ws.assistant.clone();
             let button = |id: &'static str, label: &'static str| {
@@ -630,6 +637,56 @@ fn assistant_rows(ws: &Workspace, cx: &mut Context<Workspace>) -> Vec<Div> {
         }
     });
     rows
+}
+
+fn local_rows(ws: &Workspace, cx: &mut Context<Workspace>) -> Vec<Div> {
+    let assistant = ws.assistant.clone();
+    let panel = assistant.read(cx);
+    let about = match panel.local_models() {
+        None => "Looking for a server…".to_string(),
+        Some([]) => "No server with a model was found. Start Ollama, LM Studio's server or \
+                     llama-server, then look again."
+            .into(),
+        Some([one]) => format!("Found {}.", one.name),
+        Some(models) => format!(
+            "Found {} models. The menu under the message box chooses one.",
+            models.len()
+        ),
+    };
+    let address = Input::new(&panel.address).small();
+    vec![
+        ws.region("settings_local_address").child(row(
+            "Server address",
+            Some(
+                "Leave it empty to find Ollama, LM Studio, llama.cpp, vLLM or Jan on this Mac. \
+                 Another server needs OpenAI's chat API, such as http://localhost:1234.",
+            ),
+            div().w(px(260.)).child(address),
+            cx,
+        )),
+        ws.region("settings_local_models").child(hint_row(
+            "Models",
+            Some(about.into()),
+            div()
+                .flex()
+                .gap_1()
+                .child(
+                    Button::new("local-again")
+                        .label("Look again")
+                        .xsmall()
+                        .outline()
+                        .on_click(move |_, _, cx| assistant.update(cx, |a, cx| a.look_again(cx))),
+                )
+                .child(
+                    Button::new("local-install")
+                        .label("How to get one")
+                        .xsmall()
+                        .outline()
+                        .on_click(|_, _, cx| cx.open_url(install_page(Engine::Local))),
+                ),
+            cx,
+        )),
+    ]
 }
 
 /// "Open settings.json" for the keys the view does not show and for user themes.

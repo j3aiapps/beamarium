@@ -1,4 +1,5 @@
-//! The Assistant tab: a chat with the user's own Claude Code or Codex about the open project.
+//! The Assistant tab: a chat about the open project with the user's own Claude Code or Codex,
+//! or with a local model.
 //! It reads freely, and every edit, command and evaluation waits for the user's Allow, unless
 //! they chose to always allow its kind in this project.
 
@@ -8,6 +9,7 @@ mod chat;
 pub mod chatgpt;
 mod claude;
 mod codex;
+pub mod local;
 mod session;
 
 use std::collections::BTreeMap;
@@ -25,7 +27,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
@@ -42,6 +44,7 @@ pub fn install_page(engine: Engine) -> &'static str {
     match engine {
         Engine::Claude => "https://code.claude.com/docs/en/setup",
         Engine::Codex => "https://developers.openai.com/codex/cli",
+        Engine::Local => "https://docs.ollama.com/quickstart",
     }
 }
 
@@ -88,6 +91,13 @@ pub struct Assistant {
     chosen: Engine,
     /// What Claude Code offers, once it has said so.
     claude_models: Vec<Model>,
+    /// What the local AI server offers. None while it is not known, and empty when there is
+    /// no server.
+    local_models: Option<Vec<Model>>,
+    /// The address that the local models are from.
+    local_address: String,
+    /// Where Settings has that address typed.
+    pub address: Entity<InputState>,
     /// The engines that were asked for their models.
     looked_up: Vec<Engine>,
     /// The model that the session has. None is the default one.
@@ -105,6 +115,7 @@ pub struct Assistant {
     scroll: ScrollHandle,
     _typed: Subscription,
     _prefs: Subscription,
+    _address: Subscription,
 }
 
 impl Assistant {
@@ -131,6 +142,21 @@ impl Assistant {
                 }
             },
         );
+        let local_address = Prefs::get(cx).assistant.local_address.clone();
+        let address = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Found by itself")
+                .default_value(local_address.clone())
+        });
+        let address_typed = cx.subscribe(&address, |panel, input, event: &InputEvent, cx| {
+            if let InputEvent::PressEnter { .. } | InputEvent::Blur = event {
+                let typed = input.read(cx).value().trim().to_string();
+                if typed != panel.local_address {
+                    let typed = serde_json::json!(typed);
+                    crate::settings_view::set("assistant.local_address", typed, cx);
+                }
+            }
+        });
         let skills = session::skills();
         let chosen = Prefs::get(cx).assistant.engine;
         let chatgpt = chatgpt::Store::new(data_dir.join("chatgpt/account.json"));
@@ -143,6 +169,9 @@ impl Assistant {
             stop_waiting: Arc::default(),
             chosen,
             claude_models: Vec::new(),
+            local_models: None,
+            local_address,
+            address,
             looked_up: Vec::new(),
             model: None,
             allowed: Allowed::load(data_dir.join("assistant.json"), &root),
@@ -165,12 +194,28 @@ impl Assistant {
             input,
             scroll: ScrollHandle::new(),
             _typed: typed,
-            _prefs: cx.observe_global::<Prefs>(|panel, cx| panel.prefs_changed(cx)),
+            _prefs: cx.observe_global_in::<Prefs>(window, |panel, window, cx| {
+                panel.prefs_changed(window, cx)
+            }),
+            _address: address_typed,
         }
     }
 
-    fn prefs_changed(&mut self, cx: &mut Context<Self>) {
-        let model = self.wanted_model(cx);
+    fn prefs_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let address = Prefs::get(cx).assistant.local_address.clone();
+        if address != self.local_address {
+            self.local_address = address.clone();
+            self.address
+                .update(cx, |input, cx| input.set_value(address, window, cx));
+            if self.chat.engine == Engine::Local && self.session.take().is_some() {
+                self.generation += 1;
+                self.chat.apply(Event::Done { error: None });
+                self.chat
+                    .note("The server changed. The next message starts a new conversation.");
+            }
+            self.look_again(cx);
+        }
+        let model = self.wanted_model(self.chat.engine, cx);
         if let Some(session) = &self.session
             && model != self.model
         {
@@ -184,6 +229,7 @@ impl Assistant {
         }
         self.chosen = chosen;
         self.read_account();
+        self.look_up_local(cx);
         if self.is_empty() {
             self.chat.engine = chosen;
         } else if chosen != self.chat.engine {
@@ -194,12 +240,33 @@ impl Assistant {
         cx.notify();
     }
 
-    /// What this chat's engine offers, with the default first. Empty until it is known.
-    fn models(&self) -> Vec<Model> {
-        if self.chat.engine == Engine::Claude {
-            return self.claude_models.clone();
+    /// Looks for the local AI server once more.
+    pub fn look_again(&mut self, cx: &mut Context<Self>) {
+        self.local_models = None;
+        self.looked_up.retain(|engine| *engine != Engine::Local);
+        self.look_up_local(cx);
+        cx.notify();
+    }
+
+    /// Settings shows what is found too, so this does not wait for the panel.
+    fn look_up_local(&mut self, cx: &mut Context<Self>) {
+        if self.chosen == Engine::Local {
+            self.look_up_models(Engine::Local, cx);
         }
-        let models = &self.account.models;
+    }
+
+    /// The local models. None while they are not known, and empty when there is no server.
+    pub fn local_models(&self) -> Option<&[Model]> {
+        self.local_models.as_deref()
+    }
+
+    /// What an engine offers, with the default first. Empty until it is known.
+    fn models(&self, engine: Engine) -> Vec<Model> {
+        let models = match engine {
+            Engine::Claude => return self.claude_models.clone(),
+            Engine::Codex => &self.account.models[..],
+            Engine::Local => self.local_models().unwrap_or_default(),
+        };
         let default = models.first().map(|first| Model {
             id: DEFAULT_MODEL.into(),
             name: format!("Default ({})", first.name),
@@ -209,11 +276,11 @@ impl Assistant {
     }
 
     /// The model to work with. None leaves it to the engine.
-    fn wanted_model(&self, cx: &App) -> Option<String> {
-        let engine = self.chat.engine;
+    fn wanted_model(&self, engine: Engine, cx: &App) -> Option<String> {
         let chosen = Prefs::get(cx).assistant.model(engine);
         let chosen = Some(chosen.to_string()).filter(|id| id != DEFAULT_MODEL);
-        if engine == Engine::Claude {
+        // The local assistant sees for itself whether the server has it.
+        if engine != Engine::Codex {
             return chosen;
         }
         // Another account may not have the one that was chosen.
@@ -223,10 +290,10 @@ impl Assistant {
             .or_else(|| offered.first().map(|m| m.id.clone()))
     }
 
-    /// Asks this chat's engine once for its models, when the panel shows.
-    fn look_up_models(&mut self, cx: &mut Context<Self>) {
-        let engine = self.chat.engine;
-        if self.looked_up.contains(&engine) || !self.models().is_empty() {
+    /// Asks an engine once for its models.
+    fn look_up_models(&mut self, engine: Engine, cx: &mut Context<Self>) {
+        let known = engine != Engine::Local && !self.models(engine).is_empty();
+        if known || self.looked_up.contains(&engine) {
             return;
         }
         match engine {
@@ -243,8 +310,9 @@ impl Assistant {
                 .detach();
             }
             Engine::Codex => return,
-            Engine::Claude => {
-                let Some(launch) = session::find(engine).and_then(|p| self.launch(p, cx).ok())
+            Engine::Claude | Engine::Local => {
+                let Some(launch) =
+                    session::find(engine).and_then(|p| self.launch(engine, p, cx).ok())
                 else {
                     return;
                 };
@@ -263,7 +331,7 @@ impl Assistant {
                         match event {
                             Event::Models(models) => {
                                 let _ = this.update(cx, |panel, cx| {
-                                    panel.claude_models = models;
+                                    panel.offers(engine, models);
                                     cx.notify();
                                 });
                                 return;
@@ -279,10 +347,18 @@ impl Assistant {
         self.looked_up.push(engine);
     }
 
+    fn offers(&mut self, engine: Engine, models: Vec<Model>) {
+        match engine {
+            Engine::Claude => self.claude_models = models,
+            Engine::Local => self.local_models = Some(models),
+            Engine::Codex => {}
+        }
+    }
+
     /// The button that says which model works here, with the others behind it.
     fn model_menu(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let models = self.models();
         let engine = self.chat.engine;
+        let models = self.models(engine);
         let wanted = Prefs::get(cx).assistant.model(engine);
         let known = models.iter().find(|m| m.id == wanted);
         // What is no longer offered is still named for Claude Code, which will say so.
@@ -304,6 +380,7 @@ impl Assistant {
         let key = match engine {
             Engine::Claude => "assistant.claude_model",
             Engine::Codex => "assistant.codex_model",
+            Engine::Local => "assistant.local_model",
         };
         Some(
             button.dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
@@ -497,13 +574,14 @@ impl Assistant {
         cx.notify();
     }
 
-    fn launch(&self, program: PathBuf, cx: &App) -> std::io::Result<Launch> {
+    fn launch(&self, engine: Engine, program: PathBuf, cx: &App) -> std::io::Result<Launch> {
         Ok(Launch {
-            engine: self.chat.engine,
-            model: self.wanted_model(cx),
+            engine,
+            model: self.wanted_model(engine, cx),
             codex_home: self.codex_home.clone(),
             claude_helpers: self.claude_helpers.clone(),
             chatgpt: self.chatgpt.clone(),
+            local_address: self.local_address.clone(),
             program,
             root: self.root.clone(),
             env: self.env.clone(),
@@ -514,7 +592,7 @@ impl Assistant {
     }
 
     fn start(&mut self, program: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
-        let launch = self.launch(program, cx)?;
+        let launch = self.launch(self.chat.engine, program, cx)?;
         self.model = launch.model.clone();
         let (tx, mut events) = futures::channel::mpsc::unbounded();
         self.session = Some(Session::start(&launch, move |event| {
@@ -542,7 +620,7 @@ impl Assistant {
 
     fn take(&mut self, event: Event, cx: &mut Context<Self>) {
         if let Event::Models(models) = event {
-            self.claude_models = models;
+            self.offers(self.chat.engine, models);
             return cx.notify();
         }
         let at_end = self.scroll.offset().y <= -self.scroll.max_offset().y + px(24.);
@@ -664,6 +742,8 @@ impl Assistant {
             engine: self.chosen,
             ..Chat::default()
         };
+        // The user may have got another model since.
+        self.looked_up.retain(|engine| *engine != Engine::Local);
         self.focus(window, cx);
         cx.notify();
     }
@@ -730,7 +810,7 @@ impl Assistant {
         json!({
             "engine": self.chat.engine,
             "account": format!("{:?} {:?}", self.account, self.sign_in),
-            "models": self.models(),
+            "models": self.models(self.chat.engine),
             "model": self.model,
             "busy": self.chat.busy,
             "asking": self.asking(),
@@ -770,6 +850,7 @@ impl Assistant {
             let start = match engine {
                 Engine::Claude => format!("/beamarium:{name} "),
                 Engine::Codex => format!("${name} "),
+                Engine::Local => format!("/{name} "),
             };
             div()
                 .id(SharedString::from(format!("skill-{name}")))
@@ -851,12 +932,50 @@ impl Assistant {
                 )),
             };
             signing.map(|(text, act)| boxed(text).child(act))
+        } else if engine == Engine::Local && self.local_models.as_ref().is_some_and(Vec::is_empty) {
+            let text = match self.local_address.is_empty() {
+                true => {
+                    "No AI server with a model was found on this Mac. Start Ollama, LM Studio's \
+                     server or llama-server, or give an address in Settings."
+                        .to_string()
+                }
+                false => format!(
+                    "No AI server with a model answers at {}.",
+                    self.local_address
+                ),
+            };
+            Some(
+                boxed(text)
+                    .child(
+                        link("assistant-look-again", "Look again")
+                            .on_click(cx.listener(|panel, _, _, cx| panel.look_again(cx))),
+                    )
+                    .child(
+                        link("assistant-install", "How to get a local model")
+                            .on_click(move |_, _, cx| cx.open_url(install_page(engine))),
+                    ),
+            )
         } else {
             None
         };
-        let company = match engine {
-            Engine::Claude => "Anthropic",
-            Engine::Codex => "OpenAI",
+        let account = |company: &str| {
+            format!(
+                "It runs your own {}. Your messages and what it reads go to {company} under \
+                 your account.",
+                engine.name()
+            )
+        };
+        let place = match engine {
+            Engine::Claude => account("Anthropic"),
+            Engine::Codex => account("OpenAI"),
+            Engine::Local => match local::elsewhere(&self.local_address) {
+                None => "It runs on the AI server on this Mac, and Beamarium sends your messages \
+                         nowhere else. How well it works depends on the model."
+                    .into(),
+                Some(host) => format!(
+                    "It runs on the AI server at {host}. Your messages and what it reads go there."
+                ),
+            },
         };
         div()
             .flex()
@@ -868,11 +987,7 @@ impl Assistant {
                  freely, and asks before each edit, command, or evaluation, unless you choose Always \
                  allow.",
             ))
-            .child(muted(&format!(
-                "It runs your own {}. Your messages and what it reads go to {company} under \
-                 your account.",
-                engine.name()
-            )))
+            .child(muted(&place))
             .child(muted("Start with a skill:").mt_1())
             .children(skills)
     }
@@ -1126,8 +1241,8 @@ impl Render for Assistant {
         });
         let question = question.map(|call| self.question(call, cx));
         let intro = self.is_empty().then(|| self.intro(cx));
-        self.look_up_models(cx);
-        let signed_in = self.chat.engine == Engine::Claude || self.account.signed_in;
+        self.look_up_models(self.chat.engine, cx);
+        let signed_in = self.chat.engine != Engine::Codex || self.account.signed_in;
         let model_menu = signed_in.then(|| self.model_menu(cx)).flatten();
         let on_plan = self.chat.engine == Engine::Codex && self.account.signed_in;
         div()

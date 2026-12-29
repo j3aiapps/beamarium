@@ -1615,6 +1615,10 @@ fn main() {
         (Some("--tools"), Some(socket)) => {
             Some(assistant::bridge::run(Path::new(&socket)).map_err(|e| e.to_string()))
         }
+        // The assistant runs this one to work with a local model.
+        (Some(assistant::local::ARG), _) => {
+            Some(assistant::local::main().map_err(|e| e.to_string()))
+        }
         // Codex runs this one for the user's ChatGPT token.
         (Some("--chatgpt-token"), Some(file)) => {
             Some(assistant::chatgpt::print_token(Path::new(&file)).map_err(|e| e.to_string()))

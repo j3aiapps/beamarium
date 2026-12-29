@@ -15,7 +15,7 @@ use beamarium_app::preferences::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{chatgpt, claude, codex};
+use super::{chatgpt, claude, codex, local};
 
 /// The core's tools that only look, so they run without a question. The core's own list
 /// says which those are; one that is missing here just asks.
@@ -31,7 +31,7 @@ pub const LOOKS: &[&str] = &[
 
 pub const NODE_TOOL: &str = "mcp__beamarium__";
 
-/// What either engine is told about its place.
+/// What every engine is told about its place.
 pub const ABOUT: &str = "\
 You are the assistant inside Beamarium, a native macOS IDE for Elixir and Erlang. Your \
 replies show in a narrow side panel, so keep them short and put code in fenced blocks.
@@ -62,7 +62,8 @@ pub struct Model {
     pub more: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Event {
     /// What the engine offers.
     Models(Vec<Model>),
@@ -123,6 +124,7 @@ pub fn find(engine: Engine) -> Option<PathBuf> {
     let name = match engine {
         Engine::Claude => "claude",
         Engine::Codex => "codex",
+        Engine::Local => return std::env::current_exe().ok(),
     };
     let path = std::env::var_os("PATH").unwrap_or_default();
     let home = std::env::home_dir().map(|home| home.join(".local/bin"));
@@ -155,6 +157,8 @@ pub struct Launch {
     /// Codex's own folder for Beamarium.
     pub codex_home: PathBuf,
     pub chatgpt: chatgpt::Store,
+    /// Where the AI server of the user is. Empty to look for one on this Mac.
+    pub local_address: String,
 }
 
 impl Launch {
@@ -162,6 +166,7 @@ impl Launch {
         match self.engine {
             Engine::Claude => (claude::args(self), Box::new(claude::Claude::default())),
             Engine::Codex => (codex::args(self), Box::new(codex::Codex::new(self))),
+            Engine::Local => (vec![local::ARG.into()], Box::new(local::Local::new(self))),
         }
     }
 }
@@ -200,6 +205,7 @@ impl Session {
                 codex::make_home(&launch.codex_home)?;
                 command.env("CODEX_HOME", &launch.codex_home);
             }
+            Engine::Local => {}
         }
         command.envs(&launch.env);
         let mut child = command
@@ -359,6 +365,7 @@ pub mod tests {
             claude_helpers: root.join("claude.json"),
             codex_home: root.join("codex"),
             chatgpt: chatgpt::Store::new(root.join("chatgpt/account.json")),
+            local_address: String::new(),
         }
     }
 

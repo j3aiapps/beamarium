@@ -72,6 +72,7 @@ pub enum Engine {
     #[default]
     Claude,
     Codex,
+    Local,
 }
 
 impl Engine {
@@ -79,6 +80,7 @@ impl Engine {
         match self {
             Engine::Claude => "Claude Code",
             Engine::Codex => "Codex",
+            Engine::Local => "Local AI",
         }
     }
 }
@@ -89,6 +91,9 @@ pub struct AssistantPrefs {
     /// The models by the ids the engines have for them, or `DEFAULT_MODEL`.
     pub claude_model: String,
     pub codex_model: String,
+    pub local_model: String,
+    /// Where the local AI server is. Empty to look for one on this Mac.
+    pub local_address: String,
 }
 
 /// The model that the engine or the account chooses.
@@ -99,6 +104,7 @@ impl AssistantPrefs {
         match engine {
             Engine::Claude => &self.claude_model,
             Engine::Codex => &self.codex_model,
+            Engine::Local => &self.local_model,
         }
     }
 }
@@ -149,6 +155,8 @@ impl Default for Preferences {
                 engine: Engine::Claude,
                 claude_model: DEFAULT_MODEL.into(),
                 codex_model: DEFAULT_MODEL.into(),
+                local_model: DEFAULT_MODEL.into(),
+                local_address: String::new(),
             },
         }
     }
@@ -210,6 +218,8 @@ impl Preferences {
                 engine: r.get("assistant", "engine", d.assistant.engine),
                 claude_model: r.get("assistant", "claude_model", d.assistant.claude_model),
                 codex_model: r.get("assistant", "codex_model", d.assistant.codex_model),
+                local_model: r.get("assistant", "local_model", d.assistant.local_model),
+                local_address: r.get("assistant", "local_address", d.assistant.local_address),
             },
         };
         Loaded {
@@ -252,6 +262,8 @@ impl Preferences {
                     "engine": self.assistant.engine,
                     "claude_model": self.assistant.claude_model,
                     "codex_model": self.assistant.codex_model,
+                    "local_model": self.assistant.local_model,
+                    "local_address": self.assistant.local_address,
                 }),
             ),
         ]
@@ -427,6 +439,8 @@ mod tests {
         p.vim.enabled = true;
         p.assistant.engine = Engine::Codex;
         p.assistant.codex_model = "gpt-x".into();
+        p.assistant.local_model = "qwen".into();
+        p.assistant.local_address = "localhost:1".into();
         let root = Value::Object(p.sections().into_iter().collect());
         let loaded = Preferences::parse(&root);
         assert_eq!(loaded.prefs, p);

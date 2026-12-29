@@ -36,6 +36,8 @@ base64 = "0.22"
 ring = "0.17"
 ureq = "3"
 url = "2"
+ignore = "0.4"
+regex = "1"
 objc2 = "0.6"
 raw-window-handle = "0.6"
 

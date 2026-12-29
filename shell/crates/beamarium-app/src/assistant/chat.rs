@@ -144,6 +144,7 @@ impl Chat {
                 self.note(match self.engine {
                     Engine::Claude => SIGN_IN,
                     Engine::Codex => SIGN_IN_CODEX,
+                    Engine::Local => "The AI server wants a sign-in.",
                 });
                 (self.busy, self.stopping) = (false, false);
             }
@@ -274,6 +275,17 @@ impl Call {
                 "Use the skill {}",
                 self.text("skill").trim_start_matches("beamarium:")
             ),
+            "List" | "Search" => {
+                let place = Path::new(self.text("path"));
+                let place = match place.strip_prefix(root).unwrap_or(place) {
+                    all if all.as_os_str().is_empty() => "the project".into(),
+                    some => some.display().to_string(),
+                };
+                match self.name.as_str() {
+                    "List" => format!("List the files of {place}"),
+                    _ => format!("Search {place} for {}", self.text("pattern")),
+                }
+            }
             "WebFetch" => format!("Open {}", self.text("url")),
             "WebSearch" => format!("Search the web for {}", self.text("query")),
             "ToolSearch" => "Look up a tool".into(),
