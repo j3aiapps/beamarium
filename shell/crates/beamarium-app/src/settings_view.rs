@@ -648,7 +648,7 @@ fn open_file_button() -> Button {
         })
 }
 
-fn set(name: &'static str, value: serde_json::Value, cx: &mut App) {
+pub fn set(name: &'static str, value: serde_json::Value, cx: &mut App) {
     if let Err(e) = Prefs::set(name, value, cx) {
         eprintln!("beamarium: settings: {e}");
         cx.global_mut::<Prefs>().warnings.push(e);

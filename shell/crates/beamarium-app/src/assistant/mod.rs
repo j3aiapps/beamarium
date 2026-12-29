@@ -16,25 +16,27 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use beamarium_app::core_client::CoreClient;
-use beamarium_app::preferences::Engine;
+use beamarium_app::preferences::{DEFAULT_MODEL, Engine};
 use futures::StreamExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    Anchor, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
-use gpui_component::ActiveTheme as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme as _, Sizable as _};
 
 use crate::appearance::Prefs;
 use crate::editor::EditorPane;
 use crate::problems;
 use allowed::Allowed;
 use chat::{Call, Chat, Item, Mark, State};
-use session::{Event, Launch, Session};
+use session::{Event, Launch, Model, Session};
 
 pub fn install_page(engine: Engine) -> &'static str {
     match engine {
@@ -84,6 +86,12 @@ pub struct Assistant {
     stop_waiting: Arc<AtomicBool>,
     /// What Settings says. A chat keeps the engine it began with.
     chosen: Engine,
+    /// What Claude Code offers, once it has said so.
+    claude_models: Vec<Model>,
+    /// The engines that were asked for their models.
+    looked_up: Vec<Engine>,
+    /// The model that the session has. None is the default one.
+    model: Option<String>,
     chat: Chat,
     allowed: Allowed,
     /// The list of what is always allowed shows.
@@ -134,6 +142,9 @@ impl Assistant {
             sign_in: SignIn::Idle,
             stop_waiting: Arc::default(),
             chosen,
+            claude_models: Vec::new(),
+            looked_up: Vec::new(),
+            model: None,
             allowed: Allowed::load(data_dir.join("assistant.json"), &root),
             listing: false,
             root,
@@ -159,6 +170,14 @@ impl Assistant {
     }
 
     fn prefs_changed(&mut self, cx: &mut Context<Self>) {
+        let model = self.wanted_model(cx);
+        if let Some(session) = &self.session
+            && model != self.model
+        {
+            session.model(model.clone());
+            self.model = model;
+        }
+        cx.notify();
         let chosen = Prefs::get(cx).assistant.engine;
         if chosen == self.chosen {
             return;
@@ -173,6 +192,138 @@ impl Assistant {
                 .note(format!("{name} takes over with your next new chat."));
         }
         cx.notify();
+    }
+
+    /// What this chat's engine offers, with the default first. Empty until it is known.
+    fn models(&self) -> Vec<Model> {
+        if self.chat.engine == Engine::Claude {
+            return self.claude_models.clone();
+        }
+        let models = &self.account.models;
+        let default = models.first().map(|first| Model {
+            id: DEFAULT_MODEL.into(),
+            name: format!("Default ({})", first.name),
+            more: false,
+        });
+        default.into_iter().chain(models.iter().cloned()).collect()
+    }
+
+    /// The model to work with. None leaves it to the engine.
+    fn wanted_model(&self, cx: &App) -> Option<String> {
+        let engine = self.chat.engine;
+        let chosen = Prefs::get(cx).assistant.model(engine);
+        let chosen = Some(chosen.to_string()).filter(|id| id != DEFAULT_MODEL);
+        if engine == Engine::Claude {
+            return chosen;
+        }
+        // Another account may not have the one that was chosen.
+        let offered = &self.account.models;
+        chosen
+            .filter(|id| offered.iter().any(|m| m.id == *id))
+            .or_else(|| offered.first().map(|m| m.id.clone()))
+    }
+
+    /// Asks this chat's engine once for its models, when the panel shows.
+    fn look_up_models(&mut self, cx: &mut Context<Self>) {
+        let engine = self.chat.engine;
+        if self.looked_up.contains(&engine) || !self.models().is_empty() {
+            return;
+        }
+        match engine {
+            Engine::Codex if self.account.signed_in => {
+                let store = self.chatgpt.clone();
+                cx.spawn(async move |this, cx| {
+                    let found = cx.background_spawn(async move { store.look_up_models() });
+                    let _ = found.await;
+                    let _ = this.update(cx, |panel, cx| {
+                        panel.read_account();
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Engine::Codex => return,
+            Engine::Claude => {
+                let Some(launch) = session::find(engine).and_then(|p| self.launch(p, cx).ok())
+                else {
+                    return;
+                };
+                // It tells them as it starts, before any message, so nothing goes out.
+                let (tx, mut events) = futures::channel::mpsc::unbounded();
+                let started = cx.background_spawn(async move {
+                    Session::start(&launch, move |event| {
+                        let _ = tx.unbounded_send(event);
+                    })
+                });
+                cx.spawn(async move |this, cx| {
+                    let Ok(_session) = started.await else {
+                        return;
+                    };
+                    while let Some(event) = events.next().await {
+                        match event {
+                            Event::Models(models) => {
+                                let _ = this.update(cx, |panel, cx| {
+                                    panel.claude_models = models;
+                                    cx.notify();
+                                });
+                                return;
+                            }
+                            Event::Closed { .. } => return,
+                            _ => {}
+                        }
+                    }
+                })
+                .detach();
+            }
+        }
+        self.looked_up.push(engine);
+    }
+
+    /// The button that says which model works here, with the others behind it.
+    fn model_menu(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let models = self.models();
+        let engine = self.chat.engine;
+        let wanted = Prefs::get(cx).assistant.model(engine);
+        let known = models.iter().find(|m| m.id == wanted);
+        // What is no longer offered is still named for Claude Code, which will say so.
+        let current = match (engine, known) {
+            (_, Some(model)) => model.clone(),
+            (Engine::Claude, None) if !models.is_empty() => Model {
+                id: wanted.into(),
+                name: wanted.into(),
+                more: false,
+            },
+            _ => models.first()?.clone(),
+        };
+        let button = Button::new("assistant-model")
+            .label(current.name.clone())
+            .tooltip("The model of this chat and the next ones")
+            .dropdown_caret(true)
+            .xsmall()
+            .ghost();
+        let key = match engine {
+            Engine::Claude => "assistant.claude_model",
+            Engine::Codex => "assistant.codex_model",
+        };
+        Some(
+            button.dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                let mut menu = menu.scrollable(true).max_h(px(320.));
+                for (ix, model) in models.iter().enumerate() {
+                    if model.more && ix > 0 && !models[ix - 1].more {
+                        menu = menu.separator();
+                    }
+                    let id = model.id.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(model.name.clone())
+                            .checked(model.id == current.id)
+                            .on_click(move |_, _, cx| {
+                                crate::settings_view::set(key, serde_json::json!(id), cx)
+                            }),
+                    );
+                }
+                menu
+            }),
+        )
     }
 
     /// What is saved of the sign-in with ChatGPT, and where one under way is.
@@ -346,9 +497,10 @@ impl Assistant {
         cx.notify();
     }
 
-    fn start(&mut self, program: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
-        let launch = Launch {
+    fn launch(&self, program: PathBuf, cx: &App) -> std::io::Result<Launch> {
+        Ok(Launch {
             engine: self.chat.engine,
+            model: self.wanted_model(cx),
             codex_home: self.codex_home.clone(),
             claude_helpers: self.claude_helpers.clone(),
             chatgpt: self.chatgpt.clone(),
@@ -358,7 +510,12 @@ impl Assistant {
             skills: self.skills.clone(),
             bridge: std::env::current_exe()?,
             tools: self.core.socket_dir().join("tools.sock"),
-        };
+        })
+    }
+
+    fn start(&mut self, program: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
+        let launch = self.launch(program, cx)?;
+        self.model = launch.model.clone();
         let (tx, mut events) = futures::channel::mpsc::unbounded();
         self.session = Some(Session::start(&launch, move |event| {
             let _ = tx.unbounded_send(event);
@@ -384,6 +541,10 @@ impl Assistant {
     }
 
     fn take(&mut self, event: Event, cx: &mut Context<Self>) {
+        if let Event::Models(models) = event {
+            self.claude_models = models;
+            return cx.notify();
+        }
         let at_end = self.scroll.offset().y <= -self.scroll.max_offset().y + px(24.);
         if matches!(event, Event::Closed { .. } | Event::SignedOut) {
             self.session = None;
@@ -569,6 +730,8 @@ impl Assistant {
         json!({
             "engine": self.chat.engine,
             "account": format!("{:?} {:?}", self.account, self.sign_in),
+            "models": self.models(),
+            "model": self.model,
             "busy": self.chat.busy,
             "asking": self.asking(),
             "live": self.chat.live,
@@ -963,6 +1126,9 @@ impl Render for Assistant {
         });
         let question = question.map(|call| self.question(call, cx));
         let intro = self.is_empty().then(|| self.intro(cx));
+        self.look_up_models(cx);
+        let signed_in = self.chat.engine == Engine::Claude || self.account.signed_in;
+        let model_menu = signed_in.then(|| self.model_menu(cx)).flatten();
         let on_plan = self.chat.engine == Engine::Codex && self.account.signed_in;
         div()
             .size_full()
@@ -992,24 +1158,26 @@ impl Render for Assistant {
             )
             .children(question)
             .child(Textarea::new(&self.input))
-            .when(on_plan, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("Using ChatGPT plan")
-                        .child(
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .children(model_menu)
+                    .when(on_plan, |d| {
+                        d.child("Using ChatGPT plan").child(
                             div()
                                 .id("assistant-usage")
                                 .text_color(theme.link)
                                 .cursor_pointer()
                                 .child("Manage usage")
                                 .on_click(|_, _, cx| cx.open_url(chatgpt::USAGE)),
-                        ),
-                )
-            })
+                        )
+                    }),
+            )
     }
 }
 

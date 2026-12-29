@@ -166,7 +166,7 @@ impl Codex {
         Codex {
             root: launch.root.clone(),
             skills: launch.skills.as_ref().map(|dir| dir.join("skills")),
-            model: launch.chatgpt.status().model,
+            model: launch.model.clone(),
             thread: None,
             turn: None,
             waiting: Vec::new(),
@@ -188,7 +188,7 @@ impl Codex {
                 input.push(json!({"type": "skill", "name": name, "path": path}));
             }
         }
-        let params = json!({"threadId": thread, "input": input});
+        let params = json!({"threadId": thread, "input": input, "model": self.model});
         json!({"id": "turn", "method": "turn/start", "params": params})
     }
 
@@ -444,6 +444,12 @@ impl Protocol for Codex {
         }
     }
 
+    fn model(&mut self, id: Option<String>) -> Vec<Value> {
+        // Each message names it.
+        self.model = id;
+        Vec::new()
+    }
+
     fn interrupt(&mut self) -> Vec<Value> {
         let Some((thread, turn)) = self.thread.as_ref().zip(self.turn.as_ref()) else {
             self.stop = true;
@@ -557,6 +563,8 @@ mod tests {
         let turn = hear(&mut codex, thread(json!({}))).replies;
         assert_eq!(turn[0]["params"]["input"][0]["text"], "hi");
         assert_eq!(codex.say("more")[0]["params"]["threadId"], "t");
+        assert!(codex.model(Some("gpt-x".into())).is_empty());
+        assert_eq!(codex.say("more")[0]["params"]["model"], "gpt-x");
     }
 
     #[test]

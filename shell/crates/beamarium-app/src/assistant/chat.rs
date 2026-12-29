@@ -75,6 +75,7 @@ impl Chat {
     /// Takes in one event. Returns the files it changed.
     pub fn apply(&mut self, event: Event) -> Vec<PathBuf> {
         match event {
+            Event::Models(_) => {}
             Event::Delta(text) => self.live.push_str(&text),
             Event::Text(text) => {
                 self.live.clear();

@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::session::{ABOUT, Event, Heard, LOOKS, Launch, NODE_TOOL, Protocol};
+use super::session::{ABOUT, Event, Heard, LOOKS, Launch, Model, NODE_TOOL, Protocol};
+use beamarium_app::preferences::DEFAULT_MODEL;
 
 /// The built-in tools the assistant has. It has none that schedule, publish, or start
 /// other agents.
@@ -55,6 +56,12 @@ fn parse(line: &str) -> Vec<Event> {
         Some("control_cancel_request") => vec![Event::AskOver {
             request: text(&message["request_id"]),
         }],
+        // The answer to `initialize`.
+        Some("control_response") => {
+            let models = message["response"]["response"]["models"].as_array();
+            let models = models.map(|all| all.iter().filter_map(model).collect());
+            models.map(Event::Models).into_iter().collect()
+        }
         Some("result") => vec![Event::Done {
             error: (message["is_error"] == true).then(|| {
                 let said = text(&message["result"]);
@@ -66,6 +73,23 @@ fn parse(line: &str) -> Vec<Event> {
         }],
         _ => Vec::new(),
     }
+}
+
+fn model(model: &Value) -> Option<Model> {
+    let id = model["value"].as_str()?;
+    let name = model["displayName"].as_str().unwrap_or(id);
+    // The default one has the model it stands for before the dot of its description.
+    let stands_for = model["description"]
+        .as_str()
+        .and_then(|d| d.split_once(" · "));
+    Some(Model {
+        id: id.into(),
+        name: match stands_for.filter(|_| id == DEFAULT_MODEL) {
+            Some((stands_for, _)) => format!("Default ({stands_for})"),
+            None => name.into(),
+        },
+        more: model["overflow"] == true,
+    })
 }
 
 fn blocks(message: &Value) -> impl Iterator<Item = &Value> {
@@ -167,6 +191,9 @@ pub fn args(launch: &Launch) -> Vec<OsString> {
     args.push(format!("--tools={TOOLS}").into());
     args.push(format!("--allowedTools={}", looks.join(",")).into());
     args.push(format!("--append-system-prompt={ABOUT}").into());
+    if let Some(model) = &launch.model {
+        args.push(format!("--model={model}").into());
+    }
     if let Some(skills) = &launch.skills {
         args.push("--plugin-dir".into());
         args.push(skills.into());
@@ -207,6 +234,11 @@ impl Protocol for Claude {
         })]
     }
 
+    fn model(&mut self, id: Option<String>) -> Vec<Value> {
+        let id = id.unwrap_or(DEFAULT_MODEL.into());
+        self.control(json!({"subtype": "set_model", "model": id}))
+    }
+
     fn interrupt(&mut self) -> Vec<Value> {
         self.control(json!({"subtype": "interrupt"}))
     }
@@ -229,6 +261,52 @@ mod tests {
     use super::*;
     use beamarium_app::preferences::Engine;
     use std::path::Path;
+
+    #[test]
+    fn the_first_answer_tells_the_models() {
+        let line = json!({"type": "control_response", "response": {"response": {"models": [
+            {"value": "default", "displayName": "Default (recommended)",
+             "description": "Opus 5.5 · For complex work"},
+            {"value": "haiku", "displayName": "Haiku 5.5", "description": "Fast · Small"},
+            {"value": "old-1", "displayName": "Old 1", "overflow": true},
+        ]}}});
+        let model = |id: &str, name: &str, more| Model {
+            id: id.into(),
+            name: name.into(),
+            more,
+        };
+        let models = vec![
+            model("default", "Default (Opus 5.5)", false),
+            model("haiku", "Haiku 5.5", false),
+            model("old-1", "Old 1", true),
+        ];
+        assert_eq!(parse(&line.to_string()), [Event::Models(models)]);
+        // Such as the one to `set_model`.
+        let other = json!({"type": "control_response", "response": {"response": {"model": "x"}}});
+        assert_eq!(parse(&other.to_string()), []);
+    }
+
+    #[test]
+    fn a_model_is_named_at_the_start_or_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = launch(Engine::Claude, "claude".into(), dir.path());
+        let named = |launch: &Launch| args(launch).contains(&"--model=haiku".into());
+        assert!(!named(&launch));
+        launch.model = Some("haiku".into());
+        assert!(named(&launch));
+        let asks = |id: Option<&str>| {
+            let sent = Claude::default().model(id.map(Into::into));
+            sent[0]["request"].clone()
+        };
+        assert_eq!(
+            asks(Some("haiku")),
+            json!({"subtype": "set_model", "model": "haiku"})
+        );
+        assert_eq!(
+            asks(None),
+            json!({"subtype": "set_model", "model": "default"})
+        );
+    }
 
     #[test]
     fn output_lines_become_events() {

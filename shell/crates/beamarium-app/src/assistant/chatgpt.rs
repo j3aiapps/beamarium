@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
+use super::session::Model;
+
 /// The app's name as OpenAI shows it. Codex sends the same one with each request.
 pub const APP: &str = "Beamarium";
 /// Where the user sees and limits what Beamarium uses of the plan.
@@ -73,10 +75,10 @@ struct Registration {
     /// The user signed in but did not let the app use the plan.
     #[serde(default)]
     declined: bool,
-    /// The first of the models that OpenAI offers this account. Codex by itself may choose
-    /// one that the account does not have.
+    /// The models that OpenAI offers this account, the first of which is the default. Codex
+    /// by itself may choose one that the account does not have.
     #[serde(default)]
-    model: Option<String>,
+    models: Vec<Model>,
     tokens: Option<Tokens>,
 }
 
@@ -102,7 +104,7 @@ pub struct Status {
     /// An account was used here before, so a sign-in goes back to it.
     pub known: bool,
     pub welcomed: bool,
-    pub model: Option<String>,
+    pub models: Vec<Model>,
 }
 
 pub const SIGNED_OUT: &str = "ChatGPT is not signed in.";
@@ -242,7 +244,7 @@ impl Store {
             email: account.and_then(|a| a.email.clone()),
             known: account.is_some(),
             welcomed: saved.welcomed,
-            model: account.and_then(|a| a.model.clone()),
+            models: account.map(|a| a.models.clone()).unwrap_or_default(),
         }
     }
 
@@ -288,23 +290,44 @@ impl Store {
         account.tokens = Some(granted.tokens(Some(tokens.refresh))?);
         // Before anything else, since the tokens before these are now useless.
         self.save(&saved)?;
-        if let Some(model) = self.model(&access)
+        if let Some(models) = self.models(&access)
             && let Some(account) = &mut saved.account
         {
-            account.model = Some(model);
+            account.models = models;
             self.save(&saved)?;
         }
         Ok(access)
     }
 
-    fn model(&self, access: &str) -> Option<String> {
+    /// Asks for the models, for a sign-in that was saved without them.
+    pub fn look_up_models(&self) -> Result<(), Failure> {
+        let access = self.token(false)?;
+        if let Some(models) = self.models(&access) {
+            self.change(|saved| {
+                if let Some(account) = &mut saved.account {
+                    account.models = models;
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    fn models(&self, access: &str) -> Option<Vec<Model>> {
         let ask = agent().get(format!("{}/models", self.api()));
         let ask = ask.header("Authorization", format!("Bearer {access}"));
         let ask = ask.config().timeout_global(Some(Duration::from_secs(8)));
         let list = answer(ask.build().call()).ok()?;
-        let mut models = list["models"].as_array()?.iter();
-        let first = models.find(|model| model["visibility"] == "list")?;
-        first["slug"].as_str().map(Into::into)
+        let listed = list["models"].as_array()?.iter();
+        let listed = listed.filter(|model| model["visibility"] == "list");
+        let models = listed.filter_map(|model| {
+            let id = model["slug"].as_str()?;
+            Some(Model {
+                id: id.into(),
+                name: model["display_name"].as_str().unwrap_or(id).into(),
+                more: false,
+            })
+        });
+        Some(models.collect()).filter(|models: &Vec<_>| !models.is_empty())
     }
 
     /// Ends the sign-in. False means that OpenAI did not confirm it.
@@ -552,7 +575,7 @@ impl Attempt {
             subject: None,
             email: None,
             declined: false,
-            model: None,
+            models: Vec::new(),
             tokens: None,
         });
         // The next try goes on with this registration, even if this one fails from here on.
@@ -595,7 +618,9 @@ impl Attempt {
         account.declined = !granted.plan;
         account.tokens = match granted.plan {
             true => {
-                account.model = self.store.model(&granted.access);
+                if let Some(models) = self.store.models(&granted.access) {
+                    account.models = models;
+                }
                 Some(granted.tokens(None)?)
             }
             false => None,
@@ -792,7 +817,7 @@ mod tests {
             subject: Some("user".into()),
             email: Some("someone@example.com".into()),
             declined: false,
-            model: None,
+            models: Vec::new(),
             tokens: Some(Tokens {
                 access: "access-1".into(),
                 refresh: "refresh-1".into(),
@@ -922,7 +947,7 @@ mod tests {
 
     fn models() -> Value {
         json!({"models": [{"slug": "hidden", "visibility": "hide"},
-                          {"slug": "first", "visibility": "list"},
+                          {"slug": "first", "display_name": "First", "visibility": "list"},
                           {"slug": "second", "visibility": "list"}]})
     }
 
@@ -952,11 +977,15 @@ mod tests {
         assert!(form.contains("refresh_token=refresh-1"), "{form}");
         assert!(asked.recv().unwrap().starts_with("GET /v1/models"));
         assert!(asked.try_recv().is_err());
-        assert_eq!(store.status().model.as_deref(), Some("first"));
+        let names = || store.status().models.into_iter().map(|m| (m.id, m.name));
+        let names = || names().collect::<Vec<_>>();
+        let pair = |id: &str, name: &str| (id.to_string(), name.to_string());
+        let listed = [pair("first", "First"), pair("second", "second")];
+        assert_eq!(names(), listed);
 
         assert_eq!(store.token(true).unwrap(), "access-2");
         assert!(asked.recv().unwrap().contains("refresh_token=refresh-2"));
-        assert_eq!(store.status().model.as_deref(), Some("first"));
+        assert_eq!(names(), listed);
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&store.file), 0o600);
         assert!(!format!("{:?}", store.load()).contains("access-2"));

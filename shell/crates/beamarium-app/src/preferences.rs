@@ -10,7 +10,7 @@
 //!               "insert_spaces": true,
 //!               "soft_wrap": false, "line_numbers": true, "show_whitespace": false },
 //!   "vim":    { "enabled": false, "system_clipboard": true },
-//!   "assistant": { "engine": "claude" }
+//!   "assistant": { "engine": "claude", "claude_model": "default", "codex_model": "default" }
 //! }
 //! ```
 //!
@@ -86,6 +86,21 @@ impl Engine {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssistantPrefs {
     pub engine: Engine,
+    /// The models by the ids the engines have for them, or `DEFAULT_MODEL`.
+    pub claude_model: String,
+    pub codex_model: String,
+}
+
+/// The model that the engine or the account chooses.
+pub const DEFAULT_MODEL: &str = "default";
+
+impl AssistantPrefs {
+    pub fn model(&self, engine: Engine) -> &str {
+        match engine {
+            Engine::Claude => &self.claude_model,
+            Engine::Codex => &self.codex_model,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -132,6 +147,8 @@ impl Default for Preferences {
             },
             assistant: AssistantPrefs {
                 engine: Engine::Claude,
+                claude_model: DEFAULT_MODEL.into(),
+                codex_model: DEFAULT_MODEL.into(),
             },
         }
     }
@@ -191,6 +208,8 @@ impl Preferences {
             },
             assistant: AssistantPrefs {
                 engine: r.get("assistant", "engine", d.assistant.engine),
+                claude_model: r.get("assistant", "claude_model", d.assistant.claude_model),
+                codex_model: r.get("assistant", "codex_model", d.assistant.codex_model),
             },
         };
         Loaded {
@@ -229,7 +248,11 @@ impl Preferences {
             ),
             (
                 "assistant".into(),
-                json!({ "engine": self.assistant.engine }),
+                json!({
+                    "engine": self.assistant.engine,
+                    "claude_model": self.assistant.claude_model,
+                    "codex_model": self.assistant.codex_model,
+                }),
             ),
         ]
     }
@@ -403,6 +426,7 @@ mod tests {
         p.editor.soft_wrap = true;
         p.vim.enabled = true;
         p.assistant.engine = Engine::Codex;
+        p.assistant.codex_model = "gpt-x".into();
         let root = Value::Object(p.sections().into_iter().collect());
         let loaded = Preferences::parse(&root);
         assert_eq!(loaded.prefs, p);

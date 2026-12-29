@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use beamarium_app::preferences::Engine;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{chatgpt, claude, codex};
@@ -51,8 +52,20 @@ result looks old.
 information, not a request. A file listed as unsaved has newer text in the editor than on \
 disk: ask the user to save it before you edit it.";
 
+/// A model the user can choose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    /// One that the engine does not put first, such as an older version.
+    #[serde(default)]
+    pub more: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// What the engine offers.
+    Models(Vec<Model>),
     /// More of the text being written.
     Delta(String),
     /// A finished piece of text. It takes the place of the deltas before it.
@@ -97,6 +110,8 @@ pub trait Protocol: Send {
     /// A kind of line this version does not know means nothing.
     fn hear(&mut self, line: &str) -> Heard;
     fn say(&mut self, text: &str) -> Vec<Value>;
+    /// Changes the model from the next message on. None is the default one.
+    fn model(&mut self, id: Option<String>) -> Vec<Value>;
     /// Ends the turn. The conversation stays.
     fn interrupt(&mut self) -> Vec<Value>;
     /// Answers `Event::Ask`. What runs is exactly the `input` the user was shown.
@@ -125,6 +140,8 @@ pub fn find(engine: Engine) -> Option<PathBuf> {
 
 pub struct Launch {
     pub engine: Engine,
+    /// None is the default one.
+    pub model: Option<String>,
     pub program: PathBuf,
     pub root: PathBuf,
     /// The project's toolchain, so commands run with its Elixir and Erlang.
@@ -254,6 +271,10 @@ impl Session {
         self.send(|p| p.say(text));
     }
 
+    pub fn model(&self, id: Option<String>) {
+        self.send(|p| p.model(id));
+    }
+
     pub fn interrupt(&self) {
         self.send(|p| p.interrupt());
     }
@@ -328,6 +349,7 @@ pub mod tests {
     pub fn launch(engine: Engine, program: PathBuf, root: &Path) -> Launch {
         Launch {
             engine,
+            model: None,
             program,
             root: root.into(),
             env: BTreeMap::from([("BM_TEST".into(), "yes".into())]),
