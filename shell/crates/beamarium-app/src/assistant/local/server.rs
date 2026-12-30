@@ -20,8 +20,15 @@ const ERROR: u64 = 64 * 1024;
 pub struct Server {
     /// The address before `/v1`.
     base: String,
+    /// Ollama cuts a chat that is too long and says nothing, so it is asked by its own API,
+    /// which can be told not to.
+    ollama: bool,
     pub models: Vec<Model>,
 }
+
+/// The least context, in tokens, that the assistant asks Ollama for. Ollama gives 4,096 on a
+/// Mac with little memory, and the instructions with the tools take about half of that.
+const ROOM: u64 = 16 * 1024;
 
 /// The address the user gave, without what the API adds to it.
 fn base(address: &str) -> String {
@@ -119,10 +126,32 @@ impl Server {
                 more: false,
             })
             .collect();
-        match models.is_empty() {
-            true => Err(format!("The server at {base} has no chat model.")),
-            false => Ok(Server { base, models }),
+        if models.is_empty() {
+            return Err(format!("The server at {base} has no chat model."));
         }
+        let ollama = get(&format!("{base}/api/version"), wait)["version"].is_string();
+        Ok(Server {
+            base,
+            ollama,
+            models,
+        })
+    }
+
+    /// The context to ask Ollama for, or None to leave it as the user set it. Ollama only
+    /// tells it of a model that is loaded, so this loads the model first.
+    fn room(&self, model: &str) -> Option<u64> {
+        let loaded = || {
+            let answer = get(&format!("{}/api/ps", self.base), Duration::from_secs(5));
+            context_of(&answer, model)
+        };
+        let context = loaded().or_else(|| {
+            let body = json!({"model": model, "stream": false}).to_string();
+            let load = agent(None).post(format!("{}/api/generate", self.base));
+            load.content_type("application/json").send(body).ok()?;
+            loaded()
+        })?;
+        // One that is loaded with this much may be so because it was asked for here.
+        (context <= ROOM).then_some(ROOM)
     }
 
     /// Asks for the next reply and gives each piece of it to `on_piece`, which says whether
@@ -135,12 +164,21 @@ impl Server {
         mut on_piece: impl FnMut(Value) -> bool,
     ) -> Result<(), String> {
         let mut body = json!({"model": model, "messages": messages, "stream": true});
+        let mut path = "/v1/chat/completions";
+        if self.ollama {
+            path = "/api/chat";
+            body["messages"] = json!(for_ollama(messages));
+            body["truncate"] = json!(false);
+            if let Some(room) = self.room(model) {
+                body["options"] = json!({"num_ctx": room});
+            }
+        }
         if !tools.is_empty() {
             body["tools"] = json!(tools);
         }
         // A large prompt can take a slow model minutes, so nothing limits the whole.
         let sent = agent(None)
-            .post(format!("{}/v1/chat/completions", self.base))
+            .post(format!("{}{path}", self.base))
             .content_type("application/json")
             .send(body.to_string());
         let mut answer =
@@ -155,7 +193,11 @@ impl Server {
         }
         for line in BufReader::new(answer.body_mut().as_reader()).lines() {
             let line = line.map_err(|e| format!("The AI server broke off: {e}"))?;
-            let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            let data = match self.ollama {
+                true => Some(line.as_str()),
+                false => line.strip_prefix("data:").map(str::trim),
+            };
+            let Some(data) = data else {
                 continue;
             };
             if data == "[DONE]" {
@@ -167,12 +209,74 @@ impl Server {
             if !piece["error"].is_null() {
                 return Err(reason(data));
             }
+            let piece = match self.ollama {
+                true => from_ollama(&piece),
+                false => piece,
+            };
             if !on_piece(piece) {
                 break;
             }
         }
         Ok(())
     }
+}
+
+/// The JSON at `url`, or null when there is none.
+fn get(url: &str, wait: Duration) -> Value {
+    let answer = agent(Some(wait)).get(url).call().ok();
+    let body = answer.and_then(|mut answer| answer.body_mut().read_to_string().ok());
+    serde_json::from_str(&body.unwrap_or_default()).unwrap_or_default()
+}
+
+/// The context that a model is loaded with, from Ollama's list of the loaded ones.
+fn context_of(loaded: &Value, model: &str) -> Option<u64> {
+    let models = loaded["models"].as_array()?;
+    let model = models.iter().find(|m| m["model"] == model)?;
+    model["context_length"].as_u64()
+}
+
+/// A chat as Ollama's own API has it: arguments are objects, a result names its tool, and
+/// the thinking has another name.
+fn for_ollama(messages: &[Value]) -> Vec<Value> {
+    let mut messages = messages.to_vec();
+    let mut names = Vec::new();
+    for message in &mut messages {
+        let calls = message.get_mut("tool_calls").and_then(Value::as_array_mut);
+        for call in calls.into_iter().flatten() {
+            let function = &mut call["function"];
+            let arguments = function["arguments"].as_str().unwrap_or_default();
+            function["arguments"] = serde_json::from_str(arguments).unwrap_or(json!({}));
+            names.push((call["id"].clone(), call["function"]["name"].clone()));
+        }
+        let called = names.iter().rfind(|(id, _)| *id == message["tool_call_id"]);
+        if let Some((_, name)) = called {
+            message["tool_name"] = name.clone();
+        }
+        if let Some(message) = message.as_object_mut()
+            && let Some(thinking) = message.remove("reasoning")
+        {
+            message.insert("thinking".into(), thinking);
+        }
+    }
+    messages
+}
+
+/// A piece of Ollama's reply in the form that all other servers have.
+fn from_ollama(piece: &Value) -> Value {
+    let message = &piece["message"];
+    let calls = message["tool_calls"].as_array().into_iter().flatten();
+    // Each call comes whole. A number would only say which pieces belong together.
+    let calls: Vec<_> = calls
+        .map(|call| json!({"function": call["function"]}))
+        .collect();
+    json!({"choices": [{
+        "delta": {
+            "content": message["content"],
+            "reasoning": message["thinking"],
+            "tool_calls": calls,
+        },
+        "finish_reason": piece["done_reason"],
+    }]})
 }
 
 /// What an error says, in any of the forms servers give it.
@@ -206,6 +310,44 @@ mod tests {
             elsewhere("localhost.example.com").as_deref(),
             Some("localhost.example.com")
         );
+    }
+
+    #[test]
+    fn ollama_gets_a_chat_in_its_own_form() {
+        let call = json!({"id": "call-1", "type": "function",
+                          "function": {"name": "Read", "arguments": "{\"a\":1}"}});
+        let sent = for_ollama(&[
+            json!({"role": "user", "content": "go"}),
+            json!({"role": "assistant", "content": "", "reasoning": "so", "tool_calls": [call]}),
+            json!({"role": "tool", "tool_call_id": "call-1", "content": "x"}),
+        ]);
+        assert_eq!(sent[0], json!({"role": "user", "content": "go"}));
+        assert_eq!(sent[1]["thinking"], "so");
+        assert!(sent[1].get("reasoning").is_none());
+        let arguments = &sent[1]["tool_calls"][0]["function"]["arguments"];
+        assert_eq!(*arguments, json!({"a": 1}));
+        assert_eq!(sent[2]["tool_name"], "Read");
+    }
+
+    #[test]
+    fn a_piece_of_ollama_reads_as_any_other() {
+        let piece = from_ollama(&json!({
+            "message": {"content": "a", "thinking": "b", "tool_calls": [
+                {"id": "x", "function": {"index": 0, "name": "Read", "arguments": {}}}]},
+            "done": true, "done_reason": "length"}));
+        let choice = &piece["choices"][0];
+        assert_eq!(choice["finish_reason"], "length");
+        assert_eq!(choice["delta"]["content"], "a");
+        assert_eq!(choice["delta"]["reasoning"], "b");
+        assert_eq!(choice["delta"]["tool_calls"][0]["function"]["name"], "Read");
+    }
+
+    #[test]
+    fn a_loaded_model_tells_its_context() {
+        let loaded = json!({"models": [{"model": "a", "context_length": 4096}]});
+        assert_eq!(context_of(&loaded, "a"), Some(4096));
+        assert_eq!(context_of(&loaded, "b"), None);
+        assert_eq!(context_of(&Value::Null, "a"), None);
     }
 
     #[test]

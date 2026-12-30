@@ -790,6 +790,11 @@ impl Assistant {
         if shown.is_err() || lines.is_empty() {
             return "Nothing is open.\n".into();
         }
+        if self.chat.engine == Engine::Local {
+            // A small model else tells what a file does from its name. Ollama also garbles the
+            // tool list for some models, such as Qwen3, so that they overlook the tools.
+            lines.push("Whole files are not shown here. Use Read to see one.".into());
+        }
         lines.join("\n") + "\n"
     }
 

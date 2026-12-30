@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- About Beamarium, in the Beamarium and Help menus, shows the version.
+
+### Fixed
+
+- Local AI with Ollama could lose the question and the instructions of a long chat, and answer nonsense. It now gets enough context, and the oldest parts of a chat go first.
+- Local AI described files without reading them, most often with Qwen3 on Ollama.
+
 ## 0.1.1
 
 ### New
