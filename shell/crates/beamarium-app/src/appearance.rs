@@ -306,6 +306,44 @@ fn diagram_palette(theme: &Theme) -> beamarium_diagrams::Palette {
     }
 }
 
+/// Shows the About panel macOS has for every app, with its icon and version.
+#[cfg(target_os = "macos")]
+pub fn show_about() {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+
+    const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
+    let options = [
+        (c"ApplicationName", c"Beamarium"),
+        (
+            c"ApplicationVersion",
+            std::ffi::CStr::from_bytes_with_nul(VERSION.as_bytes()).unwrap_or_default(),
+        ),
+        // The build number, which would only repeat the version.
+        (c"Version", c""),
+        (
+            c"Copyright",
+            c"An IDE for Elixir and Erlang\nOpen source under the Apache License 2.0",
+        ),
+    ];
+    // SAFETY: called on the main thread, as every action is. The strings end in a nul, and
+    // AppKit copies what it keeps of the dictionary.
+    unsafe {
+        let string = |text: &std::ffi::CStr| -> *mut AnyObject {
+            msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()]
+        };
+        let dictionary: *mut AnyObject = msg_send![class!(NSMutableDictionary), dictionary];
+        for (key, value) in options {
+            let _: () = msg_send![dictionary, setObject: string(value), forKey: string(key)];
+        }
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![app, orderFrontStandardAboutPanelWithOptions: dictionary];
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn show_about() {}
+
 /// Gives the window's title bar and other AppKit chrome the theme's mode. In System mode
 /// the window follows macOS again.
 #[cfg(target_os = "macos")]

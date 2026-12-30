@@ -60,7 +60,7 @@ use runtime::RuntimePanel;
 use runtime::diagram_tabs::DiagramTabs;
 use shortcuts::{
     CheckForUpdates, CloseTab, CommandPalette, GoToFile, OpenSettings, Quit, RestartCore, Save,
-    SelectTheme, ShortcutsList, ShortcutsView, ShowShortcuts,
+    SelectTheme, ShortcutsList, ShortcutsView, ShowAbout, ShowShortcuts,
 };
 use tree::FileTree;
 
@@ -1483,11 +1483,12 @@ struct WorkspaceArgs {
     automation: Option<PathBuf>,
 }
 
-/// The File menu's project commands, which every window of the app answers.
+/// The File menu's project commands and About, which every window of the app answers.
 fn project_actions(cx: &mut App) {
     cx.on_action(|_: &shortcuts::OpenProject, cx| projects::open_project(cx));
     cx.on_action(|_: &shortcuts::NewProject, cx| projects::new_project(cx));
     cx.on_action(|_: &shortcuts::CloseProject, cx| projects::go(None, None, cx));
+    cx.on_action(|_: &ShowAbout, _| appearance::show_about());
 }
 
 /// Runs the app with no project: the Welcome window, which opens or makes one.

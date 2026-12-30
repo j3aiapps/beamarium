@@ -20,6 +20,7 @@ actions!(
     beamarium,
     [
         Quit,
+        ShowAbout,
         NewProject,
         OpenProject,
         CloseProject,
@@ -92,8 +93,12 @@ struct Command {
 
 const APP_MENU: &str = "Beamarium";
 
+/// Where Mac apps have it, and in Help too, where people also look.
+const ABOUT: &str = "About Beamarium";
+
 const COMMANDS: &[Command] = &[
-    app("Settings…", APP_MENU, false, Some("cmd-,"), || {
+    app(ABOUT, APP_MENU, false, None, || Box::new(ShowAbout)),
+    app("Settings…", APP_MENU, true, Some("cmd-,"), || {
         Box::new(OpenSettings)
     }),
     app("Check for Updates…", APP_MENU, false, None, || {
@@ -321,6 +326,7 @@ const COMMANDS: &[Command] = &[
         Some("cmd-shift-/"),
         || Box::new(ShowShortcuts),
     ),
+    app(ABOUT, "Help", true, None, || Box::new(ShowAbout)),
 ];
 
 const fn app(
@@ -495,6 +501,7 @@ pub fn palette_commands(cx: &App) -> Vec<PaletteCommand> {
     COMMANDS
         .iter()
         .filter(|c| c.category != "Go")
+        .filter(|c| c.label != ABOUT || c.category == APP_MENU)
         .map(|c| {
             let action = (c.action)();
             PaletteCommand {
@@ -777,6 +784,8 @@ mod tests {
         assert_eq!(
             app,
             [
+                "About Beamarium",
+                "-",
                 "Settings…",
                 "Check for Updates…",
                 "Restart Core",
