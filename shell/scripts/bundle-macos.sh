@@ -12,6 +12,8 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$shell/Cargo.toml" | head -1)
 (cd "$shell" && cargo build --release --locked -p beamarium-app \
   ${BEAMARIUM_FEATURES:+--features "$BEAMARIUM_FEATURES"})
 core="$shell/target/release/core"
+# A release keeps the files of an earlier version beside its own.
+rm -rf "$core"
 (cd "$shell/../core" && MIX_ENV=prod mix release --overwrite --quiet --path "$core")
 
 rm -rf "$app"

@@ -1,0 +1,22 @@
+# Changelog
+
+## 0.1.1
+
+### New
+
+- **An assistant for the project.** An Assistant tab chats about the open project, with skills for Elixir and Erlang and tools that see the running node. It reads the project freely, and asks before each edit, command, or evaluation. Always allow lets a kind of call through for one project, and can be taken back.
+- **A choice of what runs it.** Settings > Assistant picks your own Claude Code, Codex with your ChatGPT plan, or a model on your Mac through Ollama, LM Studio, llama.cpp or another server with OpenAI's chat API. The menu under the message box chooses the model. Local AI was tested with Qwen3 8B on llama.cpp.
+- **Names complete in the Console.** The suggestions come from the running node, in Elixir and Erlang, and need no language server.
+
+### Better
+
+- Cards in the diagrams are as wide as their names. A name that is still cut, or too small to read, shows in full on hover.
+- Keyboard shortcuts are drawn as keycaps that can be read.
+
+### Fixed
+
+- The buttons of the find bar, and the check marks in the theme and font menus, were blank.
+
+## 0.1.0
+
+The first release.

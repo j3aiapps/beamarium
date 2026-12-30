@@ -2,7 +2,7 @@
 
 Beamarium is a native macOS IDE for Elixir and Erlang that makes the running system part of the editor. Save a file and the changed modules load into your project's running node, with GenServer state kept. The effect shows next to the code: processes, supervision trees, traced calls, and test failures.
 
-It is early software. Version 0.1.0 is the first release.
+It is early software. The [changelog](CHANGELOG.md) lists what each version brings.
 
 ## What it does
 
