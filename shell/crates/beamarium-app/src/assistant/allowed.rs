@@ -32,7 +32,17 @@ impl Allowed {
     }
 
     pub fn covers(&self, call: &Call) -> bool {
-        rule(call, &self.root).is_some_and(|rule| self.rules.contains(&rule))
+        let Some(rule) = rule(call, &self.root) else {
+            return false;
+        };
+        // The very same command counts too, since a choice may be older than the wider words.
+        let same = |r: &Rule| {
+            let line = r.strip_prefix(EXACTLY);
+            call.name == "Bash"
+                && line.is_some()
+                && line == call.input["command"].as_str().map(str::trim)
+        };
+        self.rules.iter().any(|r| *r == rule || same(r))
     }
 
     /// The choice holds in this window even when it cannot be saved.
@@ -110,7 +120,28 @@ pub fn rule(call: &Call, root: &Path) -> Option<Rule> {
     }
 }
 
-/// A build tool's task with any arguments, or else the very same command.
+const EXACTLY: &str = "Run exactly: ";
+
+/// Settings that change how a build tool waits or prints, and not what it runs.
+const HARMLESS: &[&str] = &[
+    "HEX_HTTP_CONCURRENCY",
+    "HEX_HTTP_TIMEOUT",
+    "HEX_OFFLINE",
+    "MIX_DEBUG",
+    "MIX_OS_CONCURRENCY_LOCK",
+    "MIX_QUIET",
+    "NO_COLOR",
+];
+
+/// The name in `NAME=value`, which a shell takes as a setting when it leads a command.
+fn setting(word: &str) -> Option<&str> {
+    let (name, _) = word.split_once('=')?;
+    let plain = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+    (name.starts_with(|c: char| c.is_ascii_uppercase()) && name.chars().all(plain)).then_some(name)
+}
+
+/// A build tool's task with any arguments, or else the very same command. Settings before the
+/// tool stay in the words, but for the harmless ones.
 fn command(line: &str) -> Option<Rule> {
     let line = line.trim();
     if line.is_empty() {
@@ -121,7 +152,14 @@ fn command(line: &str) -> Option<Rule> {
     let simple = line
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || " _-./:=,@+".contains(c));
-    let mut words = line.split_whitespace();
+    let mut words = line.split_whitespace().peekable();
+    let mut settings = String::new();
+    while let Some(word) = words.next_if(|w| setting(w).is_some()) {
+        if !setting(word).is_some_and(|name| HARMLESS.contains(&name)) {
+            settings += word;
+            settings.push(' ');
+        }
+    }
     if let (true, Some(tool @ ("mix" | "rebar3")), Some(task)) =
         (simple, words.next(), words.next())
         && task.starts_with(|c: char| c.is_ascii_lowercase())
@@ -130,9 +168,9 @@ fn command(line: &str) -> Option<Rule> {
         // `rebar3 a, b` and `mix a + b` chain tasks.
         && !words.any(|w| w == "+" || w.contains(','))
     {
-        return Some(format!("Run {tool} {task} with any arguments"));
+        return Some(format!("Run {settings}{tool} {task} with any arguments"));
     }
-    Some(format!("Run exactly: {line}"))
+    Some(format!("{EXACTLY}{line}"))
 }
 
 fn host(url: &str) -> Option<&str> {
@@ -221,6 +259,47 @@ mod tests {
         let hidden = json!({"command": "mix test", "run_in_background": true});
         assert_eq!(rule(&call("Bash", hidden), Path::new("/p")), None);
         assert_eq!(bash(" "), None);
+    }
+
+    #[test]
+    fn settings_before_a_build_tool_ask_again_only_when_they_matter() {
+        let get = bash("mix deps.get").unwrap();
+        for same in [
+            "MIX_OS_CONCURRENCY_LOCK=0 mix deps.get",
+            "HEX_OFFLINE=1 MIX_OS_CONCURRENCY_LOCK=0 mix deps.get --only test",
+        ] {
+            assert_eq!(bash(same), Some(get.clone()), "{same}");
+        }
+        assert_eq!(
+            bash("HEX_OFFLINE=1 MIX_ENV=prod mix deps.get --force"),
+            Some("Run MIX_ENV=prod mix deps.get with any arguments".into())
+        );
+        for other in [
+            "MIX_ENV=prod mix deps.get",
+            "MIX_EXS=b.exs mix deps.get",
+            "PATH=/x mix deps.get",
+            "HEX_OFFLINE=1 rm mix deps.get",
+            "HEX_OFFLINE=$(rm x) mix deps.get",
+            "HEX_OFFLINE=1; mix deps.get",
+            "HEX_OFFLINE=1\nmix deps.get",
+            "HEX_OFFLINE=1",
+        ] {
+            assert_ne!(bash(other), Some(get.clone()), "{other}");
+        }
+        let open = "HEX_OFFLINE=1 mix run a.exs";
+        assert_eq!(bash(open), Some(format!("Run exactly: {open}")));
+    }
+
+    #[test]
+    fn an_older_choice_of_the_very_same_command_still_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut allowed = Allowed::load(dir.path().join("a.json"), Path::new("/p"));
+        let line = "MIX_OS_CONCURRENCY_LOCK=0 mix test";
+        allowed.add(format!("Run exactly: {line}")).unwrap();
+        assert!(allowed.covers(&call("Bash", json!({"command": line}))));
+        assert!(!allowed.covers(&call("Bash", json!({"command": "mix test"}))));
+        let hidden = json!({"command": line, "cwd": "/elsewhere"});
+        assert!(!allowed.covers(&call("Bash", hidden)));
     }
 
     #[test]

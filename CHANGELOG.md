@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The assistant asked again for a `mix` or `rebar3` task that was always allowed when a harmless setting stood before it, as in `HEX_OFFLINE=1 mix deps.get`.
+
 ## 0.1.2
 
 ### New
