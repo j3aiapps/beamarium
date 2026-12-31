@@ -7,13 +7,13 @@ use gpui::{Action, AnyWindowHandle, App, Entity, Window};
 use crate::runtime::PanelButton;
 use crate::runtime::diagram_tabs::{Kind, PAGE_SIZE};
 use crate::shortcuts::{
-    AttachNode, BuildProject, ClearConsole, CompileFile, DetachNode, DiagramFit, DiagramFlip,
-    DiagramZoomIn, DiagramZoomOut, DocsBack, EvaluateFile, EvaluateSelection, ExpandMacro,
-    InterruptEvaluation, NewChat, RefreshProcesses, RunFailedTests, RunFileTests, RunTestAtCursor,
-    RunTests, RunTestsAgain, ShowAssistant, ShowConsole, ShowDocs, ShowProblems,
-    ShowSupervisionTree, ShowTests, ShowTrace, SortByMailbox, SortByMemory, SortByReductions,
-    StartNode, StopAllTraces, StopAssistant, StopNode, StopTests, ToggleConsoleLanguage,
-    ToggleDocsFollow, ToggleDocsPanel, ToggleDocsWindow, ToggleTrace,
+    AttachNode, BuildProject, ClearConsole, ClearTerminal, CompileFile, DetachNode, DiagramFit,
+    DiagramFlip, DiagramZoomIn, DiagramZoomOut, DocsBack, EvaluateFile, EvaluateSelection,
+    ExpandMacro, InterruptEvaluation, NewChat, NewTerminal, RefreshProcesses, RunFailedTests,
+    RunFileTests, RunTestAtCursor, RunTests, RunTestsAgain, ShowAssistant, ShowConsole, ShowDocs,
+    ShowProblems, ShowSupervisionTree, ShowTerminal, ShowTests, ShowTrace, SortByMailbox,
+    SortByMemory, SortByReductions, StartNode, StopAllTraces, StopAssistant, StopNode, StopTests,
+    ToggleConsoleLanguage, ToggleDocsFollow, ToggleDocsPanel, ToggleDocsWindow, ToggleTrace,
 };
 use crate::{BottomTab, RightPane, Workspace};
 
@@ -33,6 +33,9 @@ pub enum Target {
     DocsWindow,
     Console,
     Problems,
+    Terminal,
+    TerminalNew,
+    TerminalClear,
     ConsoleClear,
     ConsoleStop,
     ConsoleLang,
@@ -99,6 +102,9 @@ targets! {
     ToggleDocsWindow => Target::DocsWindow,
     ShowConsole => Target::Console,
     ShowProblems => Target::Problems,
+    ShowTerminal => Target::Terminal,
+    NewTerminal => Target::TerminalNew,
+    ClearTerminal => Target::TerminalClear,
     ClearConsole => Target::ConsoleClear,
     InterruptEvaluation => Target::ConsoleStop,
     ToggleConsoleLanguage => Target::ConsoleLang,
@@ -135,6 +141,8 @@ pub fn available(target: Target, ws: &Workspace, cx: &App) -> bool {
         Target::DocsPanel | Target::DocsFollow | Target::DocsWindow => true,
         Target::Console | Target::Problems | Target::ConsoleLang => true,
         Target::ConsoleClear => true,
+        Target::Terminal | Target::TerminalNew => true,
+        Target::TerminalClear => ws.terminals.read(cx).active_term().is_some(),
         Target::ConsoleStop => ws.console.read(cx).model.running.is_some(),
         Target::DocsBack => ws.docs.read(cx).model.history() > 0,
         // These say why when they have nothing to act on.
@@ -174,6 +182,15 @@ fn run(target: Target, ws: &Entity<Workspace>, window: &mut Window, cx: &mut App
         }
         Target::Problems => {
             return ws.update(cx, |ws, cx| ws.show_bottom(BottomTab::Problems, cx));
+        }
+        Target::Terminal => return ws.update(cx, |ws, cx| ws.show_terminal(false, window, cx)),
+        Target::TerminalNew => return ws.update(cx, |ws, cx| ws.show_terminal(true, window, cx)),
+        Target::TerminalClear => {
+            let term = ws.read(cx).terminals.read(cx).active_term().cloned();
+            if let Some(term) = term {
+                term.update(cx, |term, cx| term.clear(cx));
+            }
+            return;
         }
         Target::ConsoleClear => return console.update(cx, |c, cx| c.clear(window, cx)),
         Target::ConsoleStop => return console.update(cx, |c, cx| c.interrupt(cx)),

@@ -19,6 +19,7 @@ mod servers_view;
 mod settings_view;
 mod shortcuts;
 mod suggest;
+mod terminal;
 mod test_runs;
 mod trace_sequence;
 mod trace_view;
@@ -173,6 +174,9 @@ pub struct Workspace {
     /// The pane whose edge is being dragged.
     resizing: Option<pane_sizes::Drag>,
     pub console: Entity<console::Console>,
+    terminals: Entity<terminal::Terminals>,
+    /// The question about commands in terminals is on screen.
+    asking_terminals: bool,
     pub tests: Entity<test_runs::TestsPanel>,
     pub traces: Entity<trace_view::TracePanel>,
     /// The user asked for the build that runs, so its errors bring up the Problems tab.
@@ -201,6 +205,9 @@ const STATUS: f32 = 26.;
 
 /// How wide the strip on a pane's edge is that a drag takes hold of.
 const GRIP: f32 = 5.;
+/// The least the bottom pane grows to when it shows a terminal.
+const TERMINAL_HEIGHT: f32 = 260.;
+
 /// The height the bottom pane grows to when the traced calls show as a sequence diagram,
 /// enough for two calls between two processes.
 const SEQUENCE_HEIGHT: f32 = 340.;
@@ -358,7 +365,9 @@ impl Workspace {
             return;
         }
         let Some(unsaved) = self.editor.read(cx).unsaved_under(&self.root) else {
-            return projects::relaunch(folder.as_deref(), open.as_deref(), cx);
+            return self.ending_terminals(window, cx, move |cx| {
+                projects::relaunch(folder.as_deref(), open.as_deref(), cx)
+            });
         };
         let name = unsaved.file_name().unwrap_or_default().to_string_lossy();
         let answer = window.prompt(
@@ -368,9 +377,13 @@ impl Workspace {
             &["Close Without Saving", "Cancel"],
             cx,
         );
-        cx.spawn(async move |_, cx| {
+        cx.spawn_in(window, async move |ws, cx| {
             if let Ok(0) = answer.await {
-                cx.update(|cx| projects::relaunch(folder.as_deref(), open.as_deref(), cx));
+                let _ = ws.update_in(cx, |ws, window, cx| {
+                    ws.ending_terminals(window, cx, move |cx| {
+                        projects::relaunch(folder.as_deref(), open.as_deref(), cx)
+                    })
+                });
             }
         })
         .detach();
@@ -416,6 +429,10 @@ impl Workspace {
                 self.runtime
                     .update(cx, |panel, cx| panel.set_project(first.clone(), cx));
                 self.diagrams.update(cx, |d, cx| d.set_project(first, cx));
+                if projects.is_empty() {
+                    self.terminals
+                        .update(cx, |t, cx| t.set_env(BTreeMap::new(), cx));
+                }
                 self.projects = Some(projects);
             }
             CoreUpdate::Toolchain(toolchain) => {
@@ -432,6 +449,8 @@ impl Workspace {
                         assistant.env = toolchain.env.clone();
                     }
                 });
+                self.terminals
+                    .update(cx, |t, cx| t.set_env(toolchain.env.clone(), cx));
                 self.envs.insert(toolchain.project, toolchain.env);
             }
             CoreUpdate::Runtime(ToShell::Build {
@@ -661,11 +680,14 @@ impl Workspace {
                 .label(b.label())
                 .xsmall()
                 .outline()
-                .on_click(cx.listener(move |ws, _, _, cx| match b {
+                .on_click(cx.listener(move |ws, _, window, cx| match b {
                     UpdateButton::RestartToUpdate => {
-                        if ws.app_updates.as_ref().is_some_and(|u| u.apply()) {
-                            cx.quit();
-                        }
+                        let updates = ws.app_updates.clone();
+                        ws.ending_terminals(window, cx, move |cx| {
+                            if updates.is_some_and(|u| u.apply()) {
+                                cx.quit();
+                            }
+                        });
                         cx.notify();
                     }
                     UpdateButton::ShowRelease => {
@@ -959,6 +981,7 @@ pub enum RightPane {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BottomTab {
     Console,
+    Terminal,
     Problems,
     Tests,
     Trace,
@@ -981,6 +1004,48 @@ impl Workspace {
     pub fn show_bottom(&mut self, tab: BottomTab, cx: &mut Context<Self>) {
         self.bottom = tab;
         cx.notify();
+    }
+
+    /// Shows the Terminal panel with the keyboard in it, and opens a terminal in it when
+    /// there is none or `another` is wanted.
+    pub fn show_terminal(&mut self, another: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.sizes.grow(Pane::Bottom, TERMINAL_HEIGHT);
+        self.show_bottom(BottomTab::Terminal, cx);
+        self.terminals.update(cx, |t, cx| match another {
+            true => t.open(window, cx),
+            false => t.focus(window, cx),
+        });
+    }
+
+    /// Does `go`, which ends the terminals. While commands run in them, it asks first.
+    fn ending_terminals(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        go: impl FnOnce(&mut App) + 'static,
+    ) {
+        let running = self.terminals.read(cx).running(cx);
+        if running.is_empty() {
+            return go(cx);
+        }
+        if std::mem::replace(&mut self.asking_terminals, true) {
+            return;
+        }
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &terminal::still_running(&running),
+            Some("Going on closes the terminals and stops what runs in them."),
+            &["Stop and Continue", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |ws, cx| {
+            let answer = answer.await;
+            let _ = ws.update(cx, |ws, _| ws.asking_terminals = false);
+            if let Ok(0) = answer {
+                cx.update(go);
+            }
+        })
+        .detach();
     }
 
     /// Shows `pane` on the right. Choosing Docs brings the panel back from its window.
@@ -1333,6 +1398,18 @@ impl Render for Workspace {
                             })),
                     )
                     .child(
+                        heading("Terminal".into())
+                            .id("bottom-terminal")
+                            .when(self.bottom == BottomTab::Terminal, |d| {
+                                d.text_color(theme.foreground)
+                            })
+                            .on_click(
+                                cx.listener(|ws, _, window, cx| {
+                                    ws.show_terminal(false, window, cx)
+                                }),
+                            ),
+                    )
+                    .child(
                         div()
                             .id("bottom-problems")
                             .when(self.bottom != BottomTab::Problems, |d| d.opacity(0.6))
@@ -1364,6 +1441,9 @@ impl Render for Workspace {
             )
             .map(|d| match self.bottom {
                 BottomTab::Console => d.child(div().flex_1().min_h_0().child(self.console.clone())),
+                BottomTab::Terminal => {
+                    d.child(div().flex_1().min_h_0().child(self.terminals.clone()))
+                }
                 BottomTab::Problems => d.child(problems_list),
                 BottomTab::Tests => d.child(div().flex_1().min_h_0().child(self.tests.clone())),
                 BottomTab::Trace => d.child(div().flex_1().min_h_0().child(self.traces.clone())),
@@ -1571,8 +1651,8 @@ fn bundled_core() -> Option<PathBuf> {
 /// The account's login shell, as the user database has it.
 fn login_shell() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt as _;
-    // SAFETY: `getpwuid` returns null or a record that stays valid until the next call,
-    // and this runs before any other thread starts.
+    // SAFETY: `getpwuid` returns null or a record that stays valid until the next call, and
+    // only the main thread calls it.
     let shell = unsafe {
         let record = libc::getpwuid(libc::getuid());
         if record.is_null() || (*record).pw_shell.is_null() {
@@ -1938,6 +2018,14 @@ fn main() {
                                 docs,
                                 asked_build: false,
                                 console,
+                                terminals: cx.new(|_| {
+                                    terminal::Terminals::new(
+                                        terminal::shell(login_shell()),
+                                        args.folder.clone(),
+                                        &data_dir,
+                                    )
+                                }),
+                                asking_terminals: false,
                                 bottom: match saved.console_tab {
                                     true => BottomTab::Console,
                                     false => BottomTab::Problems,
@@ -2004,6 +2092,28 @@ fn main() {
                     })
                 });
             }
+            let ws = workspace.clone();
+            cx.on_action(move |_: &Quit, cx| {
+                let ws = ws.clone();
+                cx.defer(move |cx| {
+                    let asked = window.update(cx, |_, window, cx| {
+                        ws.update(cx, |ws, cx| ws.ending_terminals(window, cx, |cx| cx.quit()))
+                    });
+                    if asked.is_err() {
+                        cx.quit();
+                    }
+                });
+            });
+            let ws = workspace.clone();
+            let _ = window.update(cx, |_, window, cx| {
+                window.on_window_should_close(cx, move |window, cx| {
+                    let free = ws.read(cx).terminals.read(cx).running(cx).is_empty();
+                    if !free {
+                        ws.update(cx, |ws, cx| ws.ending_terminals(window, cx, |cx| cx.quit()));
+                    }
+                    free
+                })
+            });
             // Closing the docs window leaves the app running. Closing the main one quits.
             let main_id = window.window_id();
             cx.on_window_closed(move |cx, closed| {
@@ -2077,6 +2187,9 @@ fn main() {
                 // A launch from here on opens its own window.
                 drop(holder.take());
                 quit_core.shutdown();
+                ws.update(cx, |ws, cx| {
+                    ws.terminals.update(cx, |t, cx| t.close_all(cx))
+                });
                 let clients = ws.update(cx, |ws, _| std::mem::take(&mut ws.clients));
                 // Each drop stops its server within about a second, so stop them together, and
                 // quit after QUIT_WAIT whatever is left.
@@ -2185,6 +2298,9 @@ fn main() {
                 cx.defer(move |cx| {
                     let _ = window.update(cx, |_, window, cx| {
                         ws.update(cx, |ws, cx| {
+                            if ws.terminals.read(cx).focused(window, cx) {
+                                return ws.terminals.update(cx, |t, cx| t.close_active(window, cx));
+                            }
                             ws.editor
                                 .update(cx, |pane, cx| pane.close_active(window, cx))
                         })

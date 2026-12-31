@@ -886,6 +886,13 @@ fn query(what: &str, window: &Window, ws: &Workspace, cx: &App) -> Result<String
             shown
         }
         "window" => json!(ws.window_state(cx)),
+        "terminal" => {
+            let panel = ws.terminals.read(cx);
+            let mut shown = panel.describe(cx);
+            shown["shown"] = json!(ws.bottom == crate::BottomTab::Terminal);
+            shown["focused"] = json!(panel.focused(window, cx));
+            shown
+        }
         "console" => {
             let console = ws.console.read(cx);
             let menu = console.editor.read(cx).completion_menu_state();

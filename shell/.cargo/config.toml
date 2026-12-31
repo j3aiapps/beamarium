@@ -1,0 +1,7 @@
+# The terminal links Ghostty's own prebuilt library. The ghostty-vt crate would take 1.0.1,
+# so these name the newest release and the checksum Ghostty publishes for it in
+# https://release.files.ghostty.org/libghostty-vt/1.1.0/SHA256SUMS. The C interface only
+# grows within 1.x. Drop both lines once the crate pins this release or a later one.
+[env]
+GHOSTTY_VT_PREBUILT_URL = "https://release.files.ghostty.org/libghostty-vt/1.1.0/ghostty-vt-1.1.0.xcframework.zip"
+GHOSTTY_VT_PREBUILT_SHA256 = "b5f38b438b152a9814ecb17b97b8303e61a56533613034f4486af4395def236a"

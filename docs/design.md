@@ -117,6 +117,7 @@ flowchart LR
 | Expert or ELP | The shell's `LspClient`, with the project toolchain environment from the core | `LspClient` restarts it and reopens every open document at its current text. |
 | Project node | The core's `ProjectNode`, under the project toolchain | The core shows the exit status and log tail. It does not restart automatically. |
 | Compile subprocess | The core's `Build` | Its diagnostics go to the shell. The node is untouched. |
+| Terminal shell | The shell app, one per terminal | Its terminal closes. A shell that fails within 2 s keeps its terminal open, with what it printed. |
 
 Managed nodes outlive a core restart on purpose. Losing the user's running state because Beamarium restarted would break the product promise. The core records each managed node's name and cookie in `.beamarium/nodes.json` in the workspace and reattaches to live ones on start. Reattaching twice is harmless.
 
@@ -178,6 +179,22 @@ Starting → Initializing → Ready → Restarting(n) → Ready
 On `Ready`, the client clears its own diagnostics and sends `didOpen` with the current text of every open buffer it serves. That step is safe to repeat, so a restart converges no matter how many edits it missed. More than five exits in 180 s moves the client to `Failed`, and the status bar shows the log tail and a Restart button.
 
 The shell asks the core for the project's toolchain environment before it starts a server, so toolchain resolution has one owner.
+
+### The terminal
+
+The Terminal tab runs the user's login shell. It lives in the Rust shell alone and does not go through the core, so it keeps working while the core restarts. Three files in `beamarium-app/src/terminal/` hold it:
+
+| File | Owns |
+|---|---|
+| `pty.rs` | The pseudo-terminal, the shell process, and the environment it starts with |
+| `engine.rs` | What the output means. The only file that uses Ghostty's library, so another engine can replace it |
+| `mod.rs` | The tabs, the drawing, the keyboard, and the mouse |
+
+- **Engine.** Ghostty's `libghostty-vt`, through the `ghostty-vt` crate. The crate names library 1.0.1. `shell/.cargo/config.toml` names Ghostty's own 1.1.0 build for macOS and its SHA-256 instead, and a test fails if another version is linked. The headers of 1.1.0 only add to those of 1.0.1. Other systems need a build of Ghostty from source, with Zig.
+- **The project's tools.** Terminals get the same environment as the language servers. The user's own startup files can put other versions first on `PATH`, so the project's folders go first again after those files ran. This works in zsh, bash, and fish. Another shell keeps the order that its files set.
+- **Keys.** Tab and F9 go to the program. Cmd-C, Cmd-V, Cmd-A, Cmd-K, Cmd-T, and Cmd-W act on the terminal while it has the keyboard. Option acts as Alt on US layouts, and types characters on others.
+- **Closing.** Closing a terminal, opening another folder, updating, and quitting ask first while a command is in the foreground. Quitting from the Dock does not ask. Closing sends the hang-up signal to the shell and to that command.
+- **The assistant.** It cannot see the terminals or type in them.
 
 ### Installing and updating the servers
 
@@ -330,7 +347,7 @@ One window per workspace.
 - **Left.** File tree, grouped by project and app.
 - **Center.** Editor tabs, plus diagram tabs that open beside files. The gutter shows diagnostics, test markers, and a trace toggle on each function head.
 - **Right.** The runtime panel for the selected project. Node status and a Start or Attach button, then the cluster map in miniature, then the process list. Clicking the miniature opens the full cluster map as a tab.
-- **Bottom.** Tabs for Console, Problems, Tests, and Trace.
+- **Bottom.** Tabs for Console, Terminal, Problems, Tests, and Trace.
 - **Status bar.** Core status, language server status per server, node status, and the last build result with its duration.
 
 ## Milestones

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### New
+
+- **A terminal.** The Terminal tab at the bottom, or Ctrl-Shift-`, opens your own shell in the project's folder, with the Erlang and Elixir that the project uses. Open several, and run full-screen programs in them. Closing a terminal or quitting asks first while a command runs. It is built on Ghostty's terminal library.
+
 ### Fixed
 
 - The assistant asked again for a `mix` or `rebar3` task that was always allowed when a harmless setting stood before it, as in `HEX_OFFLINE=1 mix deps.get`.

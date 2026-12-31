@@ -13,6 +13,7 @@ It is early software. The [changelog](CHANGELOG.md) lists what each version brin
 - **Trace.** Trace a function from the editor gutter, and see its calls as a list or a sequence diagram.
 - **Ask.** An assistant that runs your own [Claude Code](https://code.claude.com/docs) or [Codex](https://developers.openai.com/codex/cli) on the project, as you choose in Settings, with skills for Elixir and Erlang and tools that see the running node. Codex works with your ChatGPT plan. It also runs on a local model, with nothing else to install, through the server of Ollama, LM Studio, llama.cpp or another that has OpenAI's chat API. The menu under the message box chooses the model. It reads freely, and asks before each edit, command, or evaluation, unless you always allow that kind in the project.
 - **Evaluate.** A console for Elixir and Erlang on the project's node, which completes names from what is loaded there, macro expansion, and evaluation from the editor.
+- **Terminal.** Your own shell in the project's folder, with the Erlang and Elixir that the project uses. Open as many as you need.
 - **Test.** Run ExUnit, EUnit, and Common Test. Failures are marked on the line where they happened.
 
 Beamarium opens Mix projects, Mix umbrellas, and rebar3 projects. It starts a node for the project, or attaches to one already running on your computer.
@@ -43,6 +44,7 @@ Beamarium carries its own Erlang for its own use. Your project still builds, tes
 | Show documentation | `Shift-Cmd-D` |
 | Ask the assistant | `Shift-Cmd-A` |
 | Show the console | `` Ctrl-` `` |
+| Show the terminal | `` Ctrl-Shift-` `` |
 
 Help > Keyboard Shortcuts lists them all.
 
@@ -53,6 +55,7 @@ You need:
 - Xcode with the Metal Toolchain, installed with `xcodebuild -downloadComponent MetalToolchain`
 - Rust through [rustup](https://rustup.rs), which picks up the version in `shell/rust-toolchain.toml`
 - Erlang/OTP 29 and Elixir 1.20
+- A network connection for the first build, which downloads Ghostty's terminal library
 - rebar3, for the core's tests
 
 Build the app into `shell/target/release/bundle/Beamarium.app`:
@@ -84,4 +87,4 @@ Start with [the design](docs/design.md). [The experiments](docs/experiments.md) 
 
 ## License
 
-Beamarium is licensed under the [Apache License 2.0](LICENSE).
+Beamarium is licensed under the [Apache License 2.0](LICENSE). [Licenses](docs/licenses.md) covers what it is built with.

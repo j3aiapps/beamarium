@@ -55,6 +55,9 @@ actions!(
         ToggleDocsFollow,
         ToggleDocsWindow,
         ShowConsole,
+        ShowTerminal,
+        NewTerminal,
+        ClearTerminal,
         ShowProblems,
         ClearConsole,
         InterruptEvaluation,
@@ -246,6 +249,23 @@ const COMMANDS: &[Command] = &[
     panel("Switch between Elixir and Erlang", "Console", || {
         Box::new(ToggleConsoleLanguage)
     }),
+    Command {
+        label: "Show the Terminal",
+        category: "Terminal",
+        menu: Some("Go"),
+        separated: true,
+        key: Some("ctrl-shift-`"),
+        action: || Box::new(ShowTerminal),
+    },
+    Command {
+        label: "New Terminal",
+        category: "Terminal",
+        menu: Some("Go"),
+        separated: false,
+        key: None,
+        action: || Box::new(NewTerminal),
+    },
+    panel("Clear the Terminal", "Terminal", || Box::new(ClearTerminal)),
     panel("Show the Problems", "Problems", || Box::new(ShowProblems)),
     app(
         "Evaluate Selection or Line",
@@ -387,6 +407,10 @@ pub fn bindings(cx: &App) -> Vec<KeyBinding> {
             let key = c.key?;
             Some(KeyBinding::load(key, (c.action)(), None, false, None, cx).expect(key))
         })
+        // With Ctrl and Shift down, macOS names this key by what Shift types on it. The menu
+        // shows the first of an action's keys, the one in the table.
+        .chain([KeyBinding::new("ctrl-~", ShowTerminal, None)])
+        .chain(crate::terminal::bindings())
         .collect()
 }
 
